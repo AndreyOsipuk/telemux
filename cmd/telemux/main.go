@@ -137,6 +137,12 @@ func runServe(args []string) int {
 		logger.Error("схема базы не готова, мастер не запущен", "err", err)
 		return 1
 	}
+	// Миграция 0018 (пробы выходов, R10): список машин, пары и детектор читают
+	// agent_runtime.probes и probe_state.
+	if err := st.CheckExitProbesSchema(ctx); err != nil {
+		logger.Error("схема базы не готова, мастер не запущен", "err", err)
+		return 1
+	}
 	runtimeStale, err := runtimeStaleAfter()
 	if err != nil {
 		logger.Error("настройка runtime-отчётов", "err", err)

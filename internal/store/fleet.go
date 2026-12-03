@@ -72,6 +72,9 @@ type Pair struct {
 	RelayDown     bool          `json:"relay_down"`
 	ForeignBridge bool          `json:"foreign_bridge"`
 	Status        string        `json:"status,omitempty"`
+	// EntryChecks - у пары с релеем: какие ноды проверяют его входы и с каким
+	// итогом (R10.5); поля нет, если входы релея не проверяет ни одна нода.
+	EntryChecks []EntryCheck `json:"entry_checks,omitempty"`
 }
 
 // DriftItem - расхождение применённого с желаемым на (машина, ресурс).
@@ -225,8 +228,13 @@ func (s *Store) Pairs(ctx context.Context, limit, offset int) ([]Pair, int, erro
 			orphans.Exits = append(orphans.Exits, pm(m))
 		}
 	}
+	checks, err := s.entryChecks(ctx, relayCodes, now)
+	if err != nil {
+		return nil, 0, err
+	}
 	for i := range pairs {
 		fillRelayStatus(&pairs[i], now)
+		pairs[i].EntryChecks = checks[pairs[i].Relay.Code]
 	}
 	if withOrphans && len(orphans.Exits) > 0 {
 		pairs = append(pairs, orphans)

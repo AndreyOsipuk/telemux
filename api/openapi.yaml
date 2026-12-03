@@ -1077,6 +1077,16 @@ paths:
           релея пришёл через мост выхода не из его пары;
         - `relay_no_exit` - у релея нет ни одной своей ноды.
 
+        Пробы выходов (нода проверяет вход своего релея):
+        - `path_down` (`machine` - релей, `exit` - выход) - проба входа релея с этого
+          выхода провалилась в 2 runtime-отчётах подряд (имя входа и причина - в
+          `detail`); `path_up` - проба снова прошла после `path_down`;
+        - `telegram_down` (`machine` - выход, `exit` нет) - выход не достучался ни до
+          одного DC Telegram в 2 отчётах подряд; `telegram_up` - снова видит.
+        Первый отчёт с пробой тревоги не даёт, «снова проходит» - только после тревоги.
+        Выход молчит дольше 10 мин - событий проб нет (это `down` машины); пока релей
+        `down`, его входы событий не дают.
+
         Все события - только на переходе; релеи без агента и выключенные машины
         событий пар не дают.
       operationId: listEvents
@@ -1165,6 +1175,44 @@ paths:
         '403': { $ref: '#/components/responses/Error' }
         '500': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
+  /v1/probes:
+    get:
+      summary: Пробы, которые выполняет агент машины (нода проверяет вход своего релея)
+      description: |
+        Список проб для агента выхода: включённые точки входа через релей (`via_relay`)
+        протоколов `ee` (SNI = `tls_domain`) и `web` (SNI = host, порт 443) у серверов,
+        где `node_code` = эта машина, в состоянии `active` или `test`, с включённым
+        релеем. `dd` не проверяется (не TLS), `maintenance` и `disabled` - тоже. Не
+        больше 200. Не выход - `kind` машины и пустой список: агент тогда ничего не
+        проверяет (и Telegram тоже). Выключенная машина - пустой список. Работает и на
+        реплике (только чтение). Старый мастер отвечает 404 - агент пробы не выполняет
+        и повторяет запрос через 30 мин. Результаты агент шлёт в `probes`
+        runtime-отчёта (`/v1/runtime`).
+      operationId: getProbes
+      security:
+        - agentToken: []
+      parameters:
+        - { name: target, in: query, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Пробы машины
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [target, kind, probes]
+                properties:
+                  target: { type: string }
+                  kind: { type: string, enum: [exit, relay, panel] }
+                  probes:
+                    type: array
+                    maxItems: 200
+                    items: { $ref: '#/components/schemas/ExitProbe' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '500': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
   /v1/observed:
     post:
       summary: Отчёт агента о состоянии машины
@@ -1212,6 +1260,12 @@ paths:
         записывается в `relay_via` машины (только машине вида relay); не код
         существующего выхода - отметка пропускается (WARN в логе мастера), отчёт
         принимается.
+        Выход присылает `probes` - результаты проб из `/v1/probes` и пробы Telegram
+        (`probes_invalid` - больше 201 пробы, пустой или повторённый id, вид не
+        relay_entry/telegram, проба входа без relay_code, строки длиннее лимитов, ms вне
+        0..600000, `at` пустое или в будущем больше чем на 5 мин). Мастер считает провалы
+        подряд по каждой пробе (повтор отчёта с тем же `observed_at` не считается) и
+        поднимает `path_down`/`telegram_down` (лента `/api/v1/events`).
       operationId: postRuntime
       security:
         - agentToken: []
@@ -1437,6 +1491,52 @@ components:
         foreign_bridge:
           type: boolean
           description: Только у релея - последний relay_via - выход не из его пары (не его своя нода)
+        probes:
+          type: array
+          description: Только у выхода с пробами - результаты из последнего runtime-отчёта (свежесть - по runtime_seen_at)
+          items: { $ref: '#/components/schemas/ExitProbeResult' }
+    ExitProbe:
+      type: object
+      required: [id, name, kind, relay_code, server_no, protocol, host, port, sni]
+      properties:
+        id: { type: string, example: ep12, description: "ep<id точки входа> - ключ пробы" }
+        name: { type: string, example: pr2-ee, description: "<релей>-<протокол>, при совпадении - с -s<сервер> и -e<id>" }
+        kind: { type: string, enum: [relay_entry] }
+        relay_code: { type: string }
+        server_no: { type: integer }
+        protocol: { type: string, enum: [ee, web] }
+        host: { type: string }
+        port: { type: integer }
+        sni: { type: string, description: "ee - tls_domain, web - host" }
+    ExitProbeResult:
+      type: object
+      required: [id, name, kind, target, ok, error, ms, at]
+      properties:
+        id: { type: string, maxLength: 64, description: "id из /v1/probes или telegram" }
+        name: { type: string, maxLength: 128 }
+        kind: { type: string, enum: [relay_entry, telegram] }
+        target: { type: string, maxLength: 300, description: "host:port входа; у telegram - адреса DC через запятую" }
+        sni: { type: string, maxLength: 253 }
+        relay_code: { type: string, description: Только у relay_entry }
+        server_no: { type: integer, description: Только у relay_entry }
+        ok:
+          type: boolean
+          description: |
+            relay_entry - TCP и TLS-рукопожатие с SNI завершились (сертификат не проверяется),
+            до двух попыток по 5 с; telegram - TCP-connect хотя бы к одному DC (4 с, две попытки)
+        error: { type: string, maxLength: 1024, description: "Причина провала; у telegram при ok=true - недоступные DC" }
+        ms: { type: integer, minimum: 0, description: "Длительность последней попытки; у telegram - самый быстрый DC" }
+        at: { type: string, format: date-time }
+    EntryCheck:
+      type: object
+      required: [exit, ok, total, failed, at, stale]
+      properties:
+        exit: { type: string, description: "Нода, проверяющая входы релея" }
+        ok: { type: integer }
+        total: { type: integer }
+        failed: { type: array, items: { type: string }, description: Имена непрошедших проб }
+        at: { type: string, format: date-time, nullable: true, description: Runtime-отчёт ноды с этими пробами }
+        stale: { type: boolean, description: Отчёт старше 10 мин - сводке не верить }
     NewTarget:
       type: object
       required: [code, kind, resources]
@@ -1562,6 +1662,11 @@ components:
         bridge:
           allOf: [{ $ref: '#/components/schemas/BridgeSummary' }]
           description: Только у выхода с мостом (агенту задан TELEMUX_AGENT_BRIDGE_URL); у остальных поля нет
+        probes:
+          type: array
+          maxItems: 201
+          description: Только у выхода, которому мастер раздал пробы (/v1/probes); у остальных и у старого агента поля нет
+          items: { $ref: '#/components/schemas/ExitProbeResult' }
         host:
           allOf: [{ $ref: '#/components/schemas/RuntimeHost' }]
           nullable: true
@@ -1745,6 +1850,10 @@ components:
           type: string
           enum: [ok, down, no_exit]
           description: "Статус пары: no_exit - у релея нет своих нод, down - relay_down, иначе ok. У псевдо-пары «без релея» поля нет"
+        entry_checks:
+          type: array
+          description: Только у пары с релеем, если его входы проверяет хоть одна нода - сводка по каждой такой ноде (ноды берутся по servers.node_code, это не обязательно выходы пары)
+          items: { $ref: '#/components/schemas/EntryCheck' }
         relay:
           nullable: true
           allOf: [{ $ref: '#/components/schemas/PairMachine' }]
@@ -2068,9 +2177,9 @@ components:
         id: { type: integer, format: int64 }
         at: { type: string, format: date-time }
         machine: { type: string, description: "Машина; у событий пары - релей" }
-        kind: { type: string, enum: [down, up, apply_failed, relay_silent, relay_ok, foreign_bridge, relay_no_exit] }
+        kind: { type: string, enum: [down, up, apply_failed, relay_silent, relay_ok, foreign_bridge, relay_no_exit, path_down, path_up, telegram_down, telegram_up] }
         detail: { type: string }
-        exit: { type: string, description: "Только у relay_silent, relay_ok, foreign_bridge - выход пары (или чужой выход)" }
+        exit: { type: string, description: "Только у relay_silent, relay_ok, foreign_bridge, path_down, path_up - выход пары (или чужой выход, или нода, выполнившая пробу)" }
     StackProduct:
       type: object
       required: [product, repo, latest, checked_at, error]

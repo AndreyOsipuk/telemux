@@ -72,7 +72,10 @@ type Config struct {
 	// ProbeEvery - период пробы путей к мастеру (ProbeMasters) при двух и более
 	// адресах; по умолчанию и не реже - раз в probeMaxEvery.
 	ProbeEvery time.Duration
-	Log        *slog.Logger
+	// Probes - пробы выхода (вход своих релеев и Telegram, спецификация
+	// relay-via-exit, R10) в runtime-отчёте; nil - не выполняются.
+	Probes *ExitProber
+	Log    *slog.Logger
 }
 
 // Agent - агент одной машины.
@@ -205,6 +208,9 @@ func New(cfg Config) (*Agent, error) {
 	}
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
+	}
+	if cfg.Probes != nil && cfg.Probes.Log == nil {
+		cfg.Probes.Log = cfg.Log
 	}
 	if cfg.Mode == ModeApply && cfg.StackApplier == nil {
 		cfg.StackApplier = &StackApplier{}

@@ -312,12 +312,13 @@ func (s *Store) MachineMetrics(ctx context.Context, code string, from, to time.T
 }
 
 // MachineEvent - тревога по машине. У события пары (relay_silent, relay_ok,
-// foreign_bridge) machine - релей, exit - выход; у остальных exit пустой.
+// foreign_bridge, path_down, path_up) machine - релей, exit - выход; у остальных
+// exit пустой (у telegram_down/telegram_up machine - выход).
 type MachineEvent struct {
 	ID      int64     `json:"id"`
 	At      time.Time `json:"at"`
 	Machine string    `json:"machine"`
-	Kind    string    `json:"kind"` // down | up | apply_failed | relay_silent | relay_ok | foreign_bridge | relay_no_exit
+	Kind    string    `json:"kind"` // down | up | apply_failed | relay_silent | relay_ok | foreign_bridge | relay_no_exit | path_down | path_up | telegram_down | telegram_up
 	Detail  string    `json:"detail"`
 	Exit    string    `json:"exit,omitempty"`
 }
@@ -385,7 +386,9 @@ func (s *Store) PruneMachineOps(ctx context.Context, metricsBefore, eventsBefore
 //   - события пар relay_silent, relay_ok, foreign_bridge, relay_no_exit - на
 //     переходах статуса пары (detectPairEvents);
 //   - apply_failed - агент сообщил провал применения ресурса; одно событие на
-//     ревизию ресурса (повторы отчёта и проходы детектора его не дублируют).
+//     ревизию ресурса (повторы отчёта и проходы детектора его не дублируют);
+//   - path_down/path_up и telegram_down/telegram_up - пробы выходов (R10.6,
+//     detectProbeEvents).
 //
 // Плановое окно приостанавливает down/up и события затронутых пар, сохраняя
 // прежнее состояние. Ошибки применения ресурсов идут своим потоком.
@@ -475,10 +478,14 @@ func (s *Store) DetectMachineEvents(ctx context.Context, silentAfter time.Durati
 	if err != nil {
 		return nil, err
 	}
+	probes, err := s.detectProbeEvents(ctx, tx, graph, downRelays)
+	if err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit alerts: %w", err)
 	}
-	return append(append(events, failed...), pairs...), nil
+	return append(append(append(events, failed...), pairs...), probes...), nil
 }
 
 // CheckTarget - машина для проверки связи и последний отчёт её агента.

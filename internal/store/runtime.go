@@ -131,6 +131,9 @@ type RuntimeReport struct {
 	MtgSecondary *RuntimeMtg       `json:"mtg_secondary,omitempty"`
 	LogErrors    *RuntimeLogErrors `json:"log_errors"`
 	Bridge       *BridgeSummary    `json:"bridge,omitempty"`
+	// Probes - результаты проб выхода (R10.2): входы своих релеев и Telegram. Нет
+	// поля (nil) - старый агент, не выход или мастер не раздал пробы.
+	Probes []ProbeResult `json:"probes,omitempty"`
 }
 
 // RuntimeTables - таблицы миграции 0007, без которых мастер не стартует.
@@ -224,16 +227,28 @@ func (s *Store) RecordRuntime(ctx context.Context, rep RuntimeReport) error {
 	if rep.Bridge != nil {
 		bridgeDoc = *rep.Bridge
 	}
+	// Пробы выхода (R10.3); отчёт без них - NULL.
+	var probesDoc any
+	if rep.Probes != nil {
+		probesDoc = rep.Probes
+	}
 	if _, err := tx.Exec(ctx,
-		`INSERT INTO agent_runtime (target, agent_version, host, telemt, mtg, bridge, seen_at, mtg_secondary_api_ok)
-		 VALUES ($1, NULLIF($2, ''), $3, $4, $5, $6, $7, $8)
+		`INSERT INTO agent_runtime (target, agent_version, host, telemt, mtg, bridge, probes, seen_at, mtg_secondary_api_ok)
+		 VALUES ($1, NULLIF($2, ''), $3, $4, $5, $6, $7, $8, $9)
 		 ON CONFLICT (target) DO UPDATE
 		   SET agent_version = EXCLUDED.agent_version, host = EXCLUDED.host,
-		       telemt = EXCLUDED.telemt, mtg = EXCLUDED.mtg, bridge = EXCLUDED.bridge,
+		       telemt = EXCLUDED.telemt, mtg = EXCLUDED.mtg, bridge = EXCLUDED.bridge, probes = EXCLUDED.probes,
 		       seen_at = EXCLUDED.seen_at, mtg_secondary_api_ok = EXCLUDED.mtg_secondary_api_ok`,
-		rep.Target, rep.AgentVersion, hostDoc, telemtDoc, mtgDoc, bridgeDoc, now,
+		rep.Target, rep.AgentVersion, hostDoc, telemtDoc, mtgDoc, bridgeDoc, probesDoc, now,
 		rep.MtgSecondary != nil && rep.MtgSecondary.APIOK); err != nil {
 		return fmt.Errorf("agent_runtime %s: %w", rep.Target, err)
+	}
+	reportAt := now
+	if rep.ObservedAt != nil {
+		reportAt = *rep.ObservedAt
+	}
+	if err := recordProbes(ctx, tx, rep.Target, reportAt, rep.Probes); err != nil {
+		return err
 	}
 	if rep.ObservedAt != nil {
 		if t := rep.Telemt; t != nil && t.APIOK {

@@ -107,6 +107,9 @@ func (s *Server) agentTargetEnabled(w http.ResponseWriter, r *http.Request) (str
 }
 
 func (s *Server) routesAgents() {
+	if lister, ok := s.deps.Agents.(probeLister); ok {
+		s.routesProbes(lister) // GET /v1/probes (R10.1)
+	}
 	// Желаемое состояние машины, long-poll: ответ сразу, если есть ревизия новее rev,
 	// иначе ожидание до wait (максимум 60 с) и 304. Выключенная машина новых
 	// ревизий не получает: всегда ожидание и 304 (агент при этом отчитывается).

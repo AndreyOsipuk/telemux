@@ -172,6 +172,8 @@ func runAgent(args []string) int {
 	tlsDir := fs.String("tls-dir", envOr("TELEMUX_AGENT_TLS_DIR", agent.DefaultTLSDir), "каталог сертификатов nginx: <домен>.pem и <домен>.key")
 	nginxUnit := fs.String("nginx-unit", envOr("TELEMUX_AGENT_NGINX_UNIT", "nginx"), "юнит systemd nginx (reload)")
 	nginxBin := fs.String("nginx-bin", envOr("TELEMUX_AGENT_NGINX_BIN", "nginx"), "бинарь nginx (nginx -t)")
+	probes := fs.Bool("probes", envOr("TELEMUX_AGENT_PROBES", "1") == "1", "пробы выхода: вход своих релеев и Telegram в runtime-отчёте (список - у мастера, только у машины вида exit)")
+	telegramDCs := fs.String("telegram-dcs", envOr("TELEMUX_AGENT_TELEGRAM_DCS", ""), "адреса DC Telegram для пробы через запятую (host:port); пусто - по умолчанию, none - не проверять")
 	envFile := fs.String("env-file", envOr("TELEMUX_AGENT_ENV_FILE", agent.DefaultAgentEnvFile), "env-файл агента: его же получает stack-apply (обновление telemt и mtg-multi)")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -236,6 +238,15 @@ func runAgent(args []string) int {
 			mtgApplier = &agent.MtgApplier{StatsURL: *mtgStats, Service: agent.SystemdMtg{Unit: *mtgUnit}, HotReload: *mtgHot}
 		}
 	}
+	var prober *agent.ExitProber
+	if *probes {
+		dcs, err := agent.ParseTelegramDCs(*telegramDCs)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		prober = &agent.ExitProber{TelegramDCs: dcs}
+	}
 	if *pathsCache == "none" {
 		*pathsCache = ""
 	}
@@ -248,7 +259,7 @@ func runAgent(args []string) int {
 		MasterURLs: splitList(*masters), Token: strings.TrimSpace(string(raw)), Target: *target,
 		Version: version, Via: *via, UsersFile: *usersFile, Mode: *mode,
 		Wait: *wait, RecheckEvery: *recheck, Checks: checkList, Log: logger,
-		RuntimeEvery: *runtimeEvery,
+		RuntimeEvery: *runtimeEvery, Probes: prober,
 		Runtime: &agent.RuntimeCollector{
 			Telemt: *usersFile != "", Mtg: *mtgFile != "", UsersFile: *usersFile,
 			TelemtAPI: *telemtAPI, TelemtMetricsURL: *telemtMetrics, TelemtUnit: *unit, TelemtBin: *telemtBin, TelemtConfig: *telemtConfig,
@@ -376,6 +387,9 @@ func formatMachine(m store.Machine, now time.Time) string {
 	}
 	if len(m.Resources) == 0 {
 		parts = append(parts, "без ресурсов")
+	}
+	if p := store.ProbesSummary(m.Probes); p != "" {
+		parts = append(parts, p)
 	}
 	return strings.Join(parts, " | ")
 }

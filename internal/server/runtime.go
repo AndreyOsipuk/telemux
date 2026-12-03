@@ -226,6 +226,9 @@ func validateRuntime(rep store.RuntimeReport, now time.Time) error {
 	if err := validBridge(rep.Bridge, now); err != nil {
 		return err
 	}
+	if err := validProbes(rep.Probes, now); err != nil {
+		return err
+	}
 	if le := rep.LogErrors; le != nil {
 		if len(le.Items) > maxRuntimeLogItems {
 			return fmt.Errorf("log_errors: не больше %d строк", maxRuntimeLogItems)

@@ -63,6 +63,10 @@ type Machine struct {
 	// Bridge - сводка моста из последнего runtime-отчёта выхода (для статуса пар);
 	// в API машин не отдаётся.
 	Bridge *BridgeSummary `json:"-"`
+	// Probes - пробы из последнего runtime-отчёта выхода (R10.5): входы релеев и
+	// Telegram; у остальных машин и у выхода без проб поля нет. Свежесть - по
+	// runtime_seen_at.
+	Probes []ProbeResult `json:"probes,omitempty"`
 }
 
 // MachineFilter - фильтры списка машин; пустые поля не фильтруют.
@@ -103,7 +107,8 @@ func (s *Store) queryMachines(ctx context.Context, db queryer, tail string, args
 		        r.host, `+apiOKExpr("r.telemt")+`, `+apiOKExpr("r.mtg")+`,
 		        COALESCE(u.conns, 0), COALESCE(u.online, 0),
 		        a.relay_via, a.relay_via_at, `+foreignBridgeExpr+`,
-		        CASE WHEN jsonb_typeof(r.bridge) = 'object' THEN r.bridge END
+		        CASE WHEN jsonb_typeof(r.bridge) = 'object' THEN r.bridge END,
+		        CASE WHEN jsonb_typeof(r.probes) = 'array' THEN r.probes END
 		   FROM targets t
 		   LEFT JOIN agent_state a ON a.target = t.code
 		   LEFT JOIN agent_runtime r ON r.target = t.code
@@ -124,7 +129,7 @@ func (s *Store) queryMachines(ctx context.Context, db queryer, tail string, args
 			&m.AgentVersion, &m.Via, &m.SeenAt, &m.Checks,
 			&m.TelemtVersion, &m.MtgVersion, &m.RuntimeSeenAt,
 			&m.Host, &m.TelemtAPIOK, &m.MtgAPIOK, &m.Connections, &m.UsersOnline,
-			&m.RelayVia, &m.RelayViaAt, &m.ForeignBridge, &m.Bridge); err != nil {
+			&m.RelayVia, &m.RelayViaAt, &m.ForeignBridge, &m.Bridge, &m.Probes); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("scan machine: %w", err)
 		}

@@ -27,8 +27,10 @@ CREATE TABLE IF NOT EXISTS pair_alert_state (
 -- Выход у события пары (relay_silent, relay_ok, foreign_bridge); у остальных - NULL.
 ALTER TABLE machine_events ADD COLUMN IF NOT EXISTS exit TEXT;
 
+-- NOT VALID: повторный накат после 0018 (события path_down и др. уже в таблице) не
+-- падает на старых строках; 0018 ставит полный CHECK заново и проверяет все строки.
 ALTER TABLE machine_events DROP CONSTRAINT IF EXISTS machine_events_kind_check;
 ALTER TABLE machine_events ADD CONSTRAINT machine_events_kind_check
-    CHECK (kind IN ('down', 'up', 'apply_failed', 'relay_silent', 'relay_ok', 'foreign_bridge', 'relay_no_exit'));
+    CHECK (kind IN ('down', 'up', 'apply_failed', 'relay_silent', 'relay_ok', 'foreign_bridge', 'relay_no_exit')) NOT VALID;
 
 COMMIT;

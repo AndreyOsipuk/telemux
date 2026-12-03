@@ -20,8 +20,9 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "ui not built", http.StatusInternalServerError)
 		return
 	}
-	// API/служебные пути не должны попадать в SPA-fallback - честный 404.
-	if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/healthz") {
+	// API/служебные пути не должны попадать в SPA-fallback - честный 404 (в том
+	// числе неизвестная ручка агента /v1/...: агент так отличает старый мастер).
+	if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/v1/") || strings.HasPrefix(r.URL.Path, "/healthz") {
 		http.NotFound(w, r)
 		return
 	}

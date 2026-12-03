@@ -49,3 +49,27 @@ func TestRuntimeStaleAfterEnv(t *testing.T) {
 		t.Fatal("мусор в настройке - ошибка")
 	}
 }
+
+// R10.5: в строке машины - короткая сводка проб выхода.
+func TestFormatMachine_R10_5_Probes(t *testing.T) {
+	now := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	ok := formatMachine(store.Machine{Code: "ps2", Kind: "exit", Enabled: true, Resources: []string{}, Probes: []store.ProbeResult{
+		{ID: "ep1", Name: "pr2-ee", Kind: store.ProbeKindRelayEntry, OK: true},
+		{ID: "ep2", Name: "pr2-web", Kind: store.ProbeKindRelayEntry, OK: true},
+		{ID: "telegram", Name: "telegram", Kind: store.ProbeKindTelegram, OK: true},
+	}}, now)
+	if !strings.Contains(ok, "пробы 2/2 ok; telegram ok") {
+		t.Fatalf("все пробы прошли: %q", ok)
+	}
+	bad := formatMachine(store.Machine{Code: "ps2", Kind: "exit", Enabled: true, Resources: []string{}, Probes: []store.ProbeResult{
+		{ID: "ep1", Name: "pr7-ee", Kind: store.ProbeKindRelayEntry},
+		{ID: "ep2", Name: "pr2-web", Kind: store.ProbeKindRelayEntry, OK: true},
+		{ID: "telegram", Name: "telegram", Kind: store.ProbeKindTelegram},
+	}}, now)
+	if !strings.Contains(bad, "пробы 1/2, не проходят: pr7-ee; telegram ✗") {
+		t.Fatalf("провал входа и Telegram: %q", bad)
+	}
+	if none := formatMachine(store.Machine{Code: "pr2", Kind: "relay", Enabled: true, Resources: []string{}}, now); strings.Contains(none, "пробы") {
+		t.Fatalf("без проб сводки нет: %q", none)
+	}
+}

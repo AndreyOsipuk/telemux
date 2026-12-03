@@ -941,6 +941,7 @@ func (a *Agent) SendRuntime(ctx context.Context) error {
 	defer cancel()
 	rep := a.cfg.Runtime.Collect(tctx, a.cfg.RuntimeEvery)
 	rep.Target, rep.AgentVersion = a.cfg.Target, a.cfg.Version
+	rep.Probes = a.collectProbes(tctx) // R10.2: только у выхода и при новом мастере
 	body, err := encodeRuntime(rep, runtimeBodyBudget)
 	if err != nil {
 		return err
