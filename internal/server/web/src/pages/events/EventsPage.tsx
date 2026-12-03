@@ -1,6 +1,8 @@
 // «События»: лента тревог мастера по машинам (ADR 0007) - машина замолчала (down),
 // вернулась (up), агент не смог применить ревизию (apply_failed); по парам «релей -
-// своя нода» (ADR 0009) - relay_silent, relay_ok, foreign_bridge, relay_no_exit. Хранение 30 дней;
+// своя нода» (ADR 0009) - relay_silent, relay_ok, foreign_bridge, relay_no_exit; по пробам
+// выхода (R10) - path_down/path_up (machine - релей, exit - нода, проверявшая вход) и
+// telegram_down/telegram_up (machine - нода). Хранение 30 дней;
 // панель забирает ленту целиком и показывает новые первыми, с фильтром по машине и виду.
 
 import { useMemo, useState } from 'react';
@@ -15,7 +17,19 @@ import ErrorAlert from '@/components/ErrorAlert';
 import { secondsSince, useNow, useRelativeTime } from '@/hooks/useRelativeTime';
 import { formatDateTime } from '@/utils/format';
 
-const KINDS: MachineEventKind[] = ['down', 'up', 'apply_failed', 'relay_silent', 'relay_ok', 'foreign_bridge', 'relay_no_exit'];
+const KINDS: MachineEventKind[] = [
+  'down',
+  'up',
+  'apply_failed',
+  'relay_silent',
+  'relay_ok',
+  'foreign_bridge',
+  'relay_no_exit',
+  'path_down',
+  'path_up',
+  'telegram_down',
+  'telegram_up',
+];
 const KIND_COLOR: Record<MachineEventKind, string> = {
   down: 'error',
   up: 'success',
@@ -24,6 +38,10 @@ const KIND_COLOR: Record<MachineEventKind, string> = {
   relay_ok: 'success',
   foreign_bridge: 'warning',
   relay_no_exit: 'warning',
+  path_down: 'error',
+  path_up: 'success',
+  telegram_down: 'error',
+  telegram_up: 'success',
 };
 
 export function EventKindTag({ kind }: { kind: MachineEventKind }) {

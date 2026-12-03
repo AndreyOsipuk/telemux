@@ -243,7 +243,11 @@
     },
     "foreignBridge": "foreign bridge",
     "relayVia": "goes via bridge",
-    "relayLastSeen": "Relay via bridge: {{when}}"
+    "relayLastSeen": "Relay via bridge: {{when}}",
+    "entryChecked": "entry checked by {{exit}}: {{ok}}/{{total}}",
+    "entryStale": "report from {{exit}} is older than 10 minutes - do not trust the summary",
+    "entryFailed": "failing: {{names}}",
+    "entryAt": "exit report: {{when}}"
   },
   "driftReason": {
     "behind": "behind",
@@ -465,7 +469,8 @@
       "history": "Apply history",
       "certs": "Certificates",
       "metrics": "Load",
-      "check": "Connectivity"
+      "check": "Connectivity",
+      "probes": "Probes"
     }
   },
   "servers": {
@@ -649,7 +654,7 @@
     "daysLeft_other": "{{count}} days"
   },
   "events": {
-    "hint": "Master alerts per machine: silent for over 10 minutes, back, failed to apply a revision. Kept for 30 days; the bot gets the same feed.",
+    "hint": "Master alerts per machine: silent for over 10 minutes, back, failed to apply a revision; per relay - exit pair and per exit probes (relay entry, Telegram reachability). Kept for 30 days; the bot gets the same feed.",
     "truncated": "Not all events are shown - too many",
     "at": "Time",
     "machine": "Machine",
@@ -665,7 +670,11 @@
       "relay_silent": "relay silent via bridge",
       "relay_ok": "relay back via bridge",
       "foreign_bridge": "foreign bridge",
-      "relay_no_exit": "no own exits"
+      "relay_no_exit": "no own exits",
+      "path_down": "relay entry failing",
+      "path_up": "relay entry back",
+      "telegram_down": "Telegram unreachable",
+      "telegram_up": "Telegram reachable again"
     },
     "exit": "Exit"
   },
@@ -774,5 +783,21 @@
       "retired": "The machine abroad is retired in all its servers",
       "unused": "The machine is not in any server"
     }
+  },
+  "probes": {
+    "hint": "Every minute the exit completes a TLS handshake with its relays' entries (SNI from the link) and checks TCP to Telegram DCs. The latest runtime report is shown.",
+    "empty": "No probes: the exit has no entries via relay or the agent does not run them",
+    "stale": "The exit's last report is stale - results may be outdated",
+    "entry": "Entry",
+    "target": "Target",
+    "result": "Result",
+    "ms": "ms",
+    "at": "When",
+    "ok": "passes",
+    "failed": "fails",
+    "summary": "relay entries {{ok}}/{{total}}",
+    "telegram": "Telegram",
+    "server": "server {{no}}",
+    "dcDown": "unreachable: {{error}}"
   }
 }

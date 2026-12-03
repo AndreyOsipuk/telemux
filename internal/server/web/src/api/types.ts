@@ -84,6 +84,11 @@ export type RelayStatus = NonNullable<PairMachine['relay_status']>;
 export type PairPathStatus = NonNullable<components['schemas']['Pair']['status']>;
 // relay: null - псевдо-пара «без релея».
 export type Pair = components['schemas']['Pair'];
+// Пробы выхода (relay-via-exit, R10): нода проверяет вход своего релея и доступ к Telegram.
+export type ExitProbeResult = components['schemas']['ExitProbeResult'];
+export type ExitProbeKind = ExitProbeResult['kind'];
+// Сводка у пары с релеем: какая нода проверяет его входы и сколько прошло.
+export type EntryCheck = components['schemas']['EntryCheck'];
 export type DriftItem = components['schemas']['DriftItem'];
 export type DriftReason = DriftItem['reason'];
 export type ApplyLogEntry = components['schemas']['ApplyLogEntry'];

@@ -1,7 +1,8 @@
 // Карточка машины (Drawer) - всё, что мастер знает о машине, по вкладкам:
 // «Состояние» (runtime-снимок целиком), «Ресурсы и ревизии» (применённое и желаемое,
 // локальные проверки), «Подключения», «Ошибки журнала» за 24 ч, «История применений»
-// «Сертификаты», «Нагрузка» (графики истории) и «Связь» (проверка с мастера). В шапке -
+// «Сертификаты», «Нагрузка» (графики истории), «Связь» (проверка с мастера) и у выхода -
+// «Пробы» (вход своих релеев и доступ к Telegram, R10). В шапке -
 // включение/выключение и удаление машины. Вкладка грузит данные только когда её открыли.
 
 import { useState } from 'react';
@@ -18,13 +19,14 @@ import ErrorAlert from '@/components/ErrorAlert';
 import { CheckTags, KindTag, ResourceTags, resourceRows } from '@/components/FleetTags';
 import LogErrorsTable from '@/components/LogErrorsTable';
 import { MachineDeleteButton, MachineEnabledSwitch } from '@/components/MachineActions';
+import { ProbesTab } from '@/components/ExitProbes';
 import { CheckTab, MetricsTab } from '@/components/MachineOps';
 import { PctText, RuntimeStatusCell } from '@/components/MachineCells';
 import TargetHistory from '@/components/TargetHistory';
 import { secondsSince, useDuration, useNow, useRelativeTime } from '@/hooks/useRelativeTime';
 import { formatDateTime } from '@/utils/format';
 
-export type MachineTab = 'state' | 'metrics' | 'check' | 'resources' | 'connections' | 'logErrors' | 'history' | 'certs';
+export type MachineTab = 'state' | 'metrics' | 'check' | 'resources' | 'connections' | 'logErrors' | 'history' | 'certs' | 'probes';
 
 const dash = <Typography.Text type="secondary">-</Typography.Text>;
 const text = (v: string | number | undefined | null) =>
@@ -195,6 +197,8 @@ export default function MachineDrawer({ machine, onClose, initialTab = 'state' }
             { key: 'state', label: t('drawer.tabs.state'), children: <StateTab code={m.code} /> },
             { key: 'metrics', label: t('drawer.tabs.metrics'), children: <MetricsTab code={m.code} /> },
             { key: 'check', label: t('drawer.tabs.check'), children: <CheckTab code={m.code} /> },
+            // Пробы выполняет только выход; у старого агента поля probes нет - вкладка с пояснением.
+            ...(m.kind === 'exit' ? [{ key: 'probes', label: t('drawer.tabs.probes'), children: <ProbesTab m={m} /> }] : []),
             { key: 'resources', label: t('drawer.tabs.resources'), children: <ResourcesTab m={m} /> },
             { key: 'connections', label: t('drawer.tabs.connections'), children: <ConnectionsTable fixedMachine={m.code} defaultMinConnections={0} /> },
             { key: 'logErrors', label: t('drawer.tabs.logErrors'), children: <LogErrorsTable machine={m.code} /> },

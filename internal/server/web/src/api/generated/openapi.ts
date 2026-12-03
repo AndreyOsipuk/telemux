@@ -837,6 +837,16 @@ export interface paths {
          *       релея пришёл через мост выхода не из его пары;
          *     - `relay_no_exit` - у релея нет ни одной своей ноды.
          *
+         *     Пробы выходов (нода проверяет вход своего релея):
+         *     - `path_down` (`machine` - релей, `exit` - выход) - проба входа релея с этого
+         *       выхода провалилась в 2 runtime-отчётах подряд (имя входа и причина - в
+         *       `detail`); `path_up` - проба снова прошла после `path_down`;
+         *     - `telegram_down` (`machine` - выход, `exit` нет) - выход не достучался ни до
+         *       одного DC Telegram в 2 отчётах подряд; `telegram_up` - снова видит.
+         *     Первый отчёт с пробой тревоги не даёт, «снова проходит» - только после тревоги.
+         *     Выход молчит дольше 10 мин - событий проб нет (это `down` машины); пока релей
+         *     `down`, его входы событий не дают.
+         *
          *     Все события - только на переходе; релеи без агента и выключенные машины
          *     событий пар не дают.
          */
@@ -900,6 +910,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/probes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Пробы, которые выполняет агент машины (нода проверяет вход своего релея)
+         * @description Список проб для агента выхода: включённые точки входа через релей (`via_relay`)
+         *     протоколов `ee` (SNI = `tls_domain`) и `web` (SNI = host, порт 443) у серверов,
+         *     где `node_code` = эта машина, в состоянии `active` или `test`, с включённым
+         *     релеем. `dd` не проверяется (не TLS), `maintenance` и `disabled` - тоже. Не
+         *     больше 200. Не выход - `kind` машины и пустой список: агент тогда ничего не
+         *     проверяет (и Telegram тоже). Выключенная машина - пустой список. Работает и на
+         *     реплике (только чтение). Старый мастер отвечает 404 - агент пробы не выполняет
+         *     и повторяет запрос через 30 мин. Результаты агент шлёт в `probes`
+         *     runtime-отчёта (`/v1/runtime`).
+         */
+        get: operations["getProbes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/observed": {
         parameters: {
             query?: never;
@@ -952,6 +990,12 @@ export interface paths {
          *     записывается в `relay_via` машины (только машине вида relay); не код
          *     существующего выхода - отметка пропускается (WARN в логе мастера), отчёт
          *     принимается.
+         *     Выход присылает `probes` - результаты проб из `/v1/probes` и пробы Telegram
+         *     (`probes_invalid` - больше 201 пробы, пустой или повторённый id, вид не
+         *     relay_entry/telegram, проба входа без relay_code, строки длиннее лимитов, ms вне
+         *     0..600000, `at` пустое или в будущем больше чем на 5 мин). Мастер считает провалы
+         *     подряд по каждой пробе (повтор отчёта с тем же `observed_at` не считается) и
+         *     поднимает `path_down`/`telegram_down` (лента `/api/v1/events`).
          */
         post: operations["postRuntime"];
         delete?: never;
@@ -1115,6 +1159,70 @@ export interface components {
             relay_via_at?: string | null;
             /** @description Только у релея - последний relay_via - выход не из его пары (не его своя нода) */
             foreign_bridge?: boolean;
+            /** @description Только у выхода с пробами - результаты из последнего runtime-отчёта (свежесть - по runtime_seen_at) */
+            probes?: components["schemas"]["ExitProbeResult"][];
+        };
+        ExitProbe: {
+            /**
+             * @description ep<id точки входа> - ключ пробы
+             * @example ep12
+             */
+            id: string;
+            /**
+             * @description <релей>-<протокол>, при совпадении - с -s<сервер> и -e<id>
+             * @example pr2-ee
+             */
+            name: string;
+            /** @enum {string} */
+            kind: "relay_entry";
+            relay_code: string;
+            server_no: number;
+            /** @enum {string} */
+            protocol: "ee" | "web";
+            host: string;
+            port: number;
+            /** @description ee - tls_domain, web - host */
+            sni: string;
+        };
+        ExitProbeResult: {
+            /** @description id из /v1/probes или telegram */
+            id: string;
+            name: string;
+            /** @enum {string} */
+            kind: "relay_entry" | "telegram";
+            /** @description host:port входа; у telegram - адреса DC через запятую */
+            target: string;
+            sni?: string;
+            /** @description Только у relay_entry */
+            relay_code?: string;
+            /** @description Только у relay_entry */
+            server_no?: number;
+            /**
+             * @description relay_entry - TCP и TLS-рукопожатие с SNI завершились (сертификат не проверяется),
+             *     до двух попыток по 5 с; telegram - TCP-connect хотя бы к одному DC (4 с, две попытки)
+             */
+            ok: boolean;
+            /** @description Причина провала; у telegram при ok=true - недоступные DC */
+            error: string;
+            /** @description Длительность последней попытки; у telegram - самый быстрый DC */
+            ms: number;
+            /** Format: date-time */
+            at: string;
+        };
+        EntryCheck: {
+            /** @description Нода, проверяющая входы релея */
+            exit: string;
+            ok: number;
+            total: number;
+            /** @description Имена непрошедших проб */
+            failed: string[];
+            /**
+             * Format: date-time
+             * @description Runtime-отчёт ноды с этими пробами
+             */
+            at: string | null;
+            /** @description Отчёт старше 10 мин - сводке не верить */
+            stale: boolean;
         };
         NewTarget: {
             code: string;
@@ -1238,6 +1346,8 @@ export interface components {
             agent_version?: string;
             /** @description Только у выхода с мостом (агенту задан TELEMUX_AGENT_BRIDGE_URL); у остальных поля нет */
             bridge?: components["schemas"]["BridgeSummary"];
+            /** @description Только у выхода, которому мастер раздал пробы (/v1/probes); у остальных и у старого агента поля нет */
+            probes?: components["schemas"]["ExitProbeResult"][];
             host?: components["schemas"]["RuntimeHost"] | null;
             /** @description null - на машине нет telemt */
             telemt?: components["schemas"]["RuntimeTelemt"] | null;
@@ -1405,6 +1515,8 @@ export interface components {
              * @enum {string}
              */
             status?: "ok" | "down" | "no_exit";
+            /** @description Только у пары с релеем, если его входы проверяет хоть одна нода - сводка по каждой такой ноде (ноды берутся по servers.node_code, это не обязательно выходы пары) */
+            entry_checks?: components["schemas"]["EntryCheck"][];
             /** @description null - псевдо-пара «без релея» (выходы без relay_code и машины panel) */
             relay: components["schemas"]["PairMachine"] | null;
             exits: components["schemas"]["PairMachine"][];
@@ -1735,9 +1847,9 @@ export interface components {
             /** @description Машина; у событий пары - релей */
             machine: string;
             /** @enum {string} */
-            kind: "down" | "up" | "apply_failed" | "relay_silent" | "relay_ok" | "foreign_bridge" | "relay_no_exit";
+            kind: "down" | "up" | "apply_failed" | "relay_silent" | "relay_ok" | "foreign_bridge" | "relay_no_exit" | "path_down" | "path_up" | "telegram_down" | "telegram_up";
             detail: string;
-            /** @description Только у relay_silent, relay_ok, foreign_bridge - выход пары (или чужой выход) */
+            /** @description Только у relay_silent, relay_ok, foreign_bridge, path_down, path_up - выход пары (или чужой выход, или нода, выполнившая пробу) */
             exit?: string;
         };
         StackProduct: {
@@ -3049,6 +3161,38 @@ export interface operations {
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
             403: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    getProbes: {
+        parameters: {
+            query: {
+                target: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Пробы машины */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        target: string;
+                        /** @enum {string} */
+                        kind: "exit" | "relay" | "panel";
+                        probes: components["schemas"]["ExitProbe"][];
+                    };
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
             500: components["responses"]["Error"];
             503: components["responses"]["Error"];
         };
