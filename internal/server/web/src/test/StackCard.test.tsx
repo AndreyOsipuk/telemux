@@ -1,5 +1,5 @@
 // «Версии и обновления» (ADR 0008): релизы GitHub, версии на машинах, обновление с
-// подтверждением, своя сборка - только с force, 409 not_newer - повтор с force,
+// подтверждением, у своей сборки кнопки нет, 409 not_newer - повтор с force,
 // идущее обновление - частый опрос, старый мастер без ручки (404) - подсказка.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
@@ -99,29 +99,58 @@ describe('StackCard', () => {
     await waitFor(() => expect(posts).toEqual([{ product: 'telemt', force: false }]));
   });
 
-  it('своя сборка - «Обновить всё равно» с предупреждением и force', async () => {
+  it('своя сборка - кнопки обновления нет, вместо неё плашка с подсказкой про доработки', async () => {
     const user = userEvent.setup();
     const posts: unknown[] = [];
     mockFetch((url, init) => {
       if (url === '/api/role') return MASTER;
       if (urlPath(url) === '/api/v1/stack')
-        return { body: status([machineOf('pr1', null, st({ current: '1.16.0-webalias', latest: '1.16.0', custom_build: true }))]) };
-      if (urlPath(url) === '/api/v1/machines/pr1/update') {
+        return {
+          body: status([
+            // Своя сборка на том же ядре, что и релиз.
+            machineOf('ps5', null, st({ current: '1.15.0-webalias', latest: '1.15.0', custom_build: true })),
+            // Своя сборка на старом ядре: релиз новее, но кнопки всё равно нет.
+            machineOf('ps6', null, st({ current: '1.15.0-webalias-b62850c', latest: '1.16.0', custom_build: true, update_available: true })),
+          ]),
+        };
+      if (urlPath(url) === '/api/v1/machines/ps5/update' || urlPath(url) === '/api/v1/machines/ps6/update') {
         posts.push(JSON.parse(String(init?.body)));
         return { status: 202, body: upd({ product: 'mtg', to: '1.16.0' }) };
       }
       return undefined;
     });
     renderWithProviders(<StackCard />);
-    const cell = await screen.findByTestId('stack-pr1-mtg');
-    expect(within(cell).getByText(ru.stack.custom)).toBeInTheDocument();
-    const btn = within(cell).getByRole('button', { name: 'Обновить mtg-multi на pr1' });
-    expect(btn).toHaveTextContent(ru.stack.updateAnyway);
-    await waitFor(() => expect(btn).toBeEnabled());
-    await user.click(btn);
-    expect(await screen.findByText(/Правки своей сборки/)).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: ru.stack.forceOk }));
-    await waitFor(() => expect(posts).toEqual([{ product: 'mtg', force: true }]));
+    const same = await screen.findByTestId('stack-ps5-mtg');
+    const older = screen.getByTestId('stack-ps6-mtg');
+    await waitFor(() => expect(screen.getByRole('button', { name: new RegExp(ru.stack.check) })).toBeEnabled());
+    for (const cell of [same, older]) {
+      expect(within(cell).getByText(ru.stack.custom)).toBeInTheDocument();
+      expect(within(cell).queryByRole('button')).not.toBeInTheDocument();
+    }
+    expect(older).not.toHaveTextContent('доступна');
+    expect(screen.queryByRole('button', { name: /Обновить mtg-multi/ })).not.toBeInTheDocument();
+
+    await user.hover(within(older).getByTestId('custom-build'));
+    expect(await screen.findByText(ru.stack.customHint)).toBeInTheDocument();
+    expect(screen.getByText('Релиз на GitHub: 1.16.0')).toBeInTheDocument();
+    expect(posts).toEqual([]);
+  });
+
+  it('выключенные машины скрыты при showDisabled=false', async () => {
+    mockFetch((url) => {
+      if (url === '/api/role') return MASTER;
+      if (urlPath(url) === '/api/v1/stack')
+        return { body: status([machineOf('ps2', st()), { ...machineOf('pr9', st()), enabled: false }]) };
+      return undefined;
+    });
+    const { unmount } = renderWithProviders(<StackCard showDisabled={false} />);
+    expect(await screen.findByTestId('stack-ps2-telemt')).toBeInTheDocument();
+    expect(screen.queryByTestId('stack-pr9-telemt')).not.toBeInTheDocument();
+    unmount();
+
+    renderWithProviders(<StackCard showDisabled />);
+    expect(await screen.findByTestId('stack-pr9-telemt')).toBeInTheDocument();
+    expect(within(screen.getByTestId('code-pr9')).getByText(ru.nodes.disabled)).toBeInTheDocument();
   });
 
   it('409 not_newer - подтверждение и повтор с force', async () => {

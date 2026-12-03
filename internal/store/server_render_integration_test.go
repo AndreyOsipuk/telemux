@@ -130,6 +130,7 @@ func TestIntegration_Render_SaveAndList(t *testing.T) {
 		renderRow(1, "pr1", ResourceTelemtConfig, true, ""),
 		renderRow(1, "ps1", ResourceTelemtConfig, false, ""),
 		renderRow(2, "ps2", ResourceMtgConfig, false, "no_tls_domain: нет"),
+		renderRow(2, "pr2", ResourceMtgConfig, false, "not_assigned: не назначен"),
 		renderRow(42, "ps1", ResourceTelemtConfig, false, ""), // сервера нет - строка пропускается
 	}); err != nil {
 		t.Fatal(err)
@@ -138,11 +139,35 @@ func TestIntegration_Render_SaveAndList(t *testing.T) {
 	if err != nil || total != 2 {
 		t.Fatal(err, total)
 	}
-	if r := list[0].Render; r == nil || r.Rows != 2 || r.Equal || r.Errors != 0 || r.RenderedAt == nil {
+	if r := list[0].Render; r == nil || r.Rows != 2 || r.Equal || r.Errors != 0 || r.Status != RenderStatusDiffers || r.RenderedAt == nil {
 		t.Fatalf("сводка 1: %+v", list[0].Render)
 	}
-	if r := list[1].Render; r.Rows != 1 || r.Errors != 1 || r.Equal {
+	// not_assigned не в счёт: ошибка - только у назначенного ps2.
+	if r := list[1].Render; r.Rows != 2 || r.NotAssigned != 1 || r.Errors != 1 || r.Equal || r.Status != RenderStatusDiffers {
 		t.Fatalf("сводка 2: %+v", list[1].Render)
+	}
+	// Назначенные совпали, не назначенный релей - не расхождение; ничего не назначено - не ведётся.
+	if err := st.SaveRender(ctx, []RenderRow{
+		renderRow(1, "pr1", ResourceTelemtConfig, false, "not_assigned: не назначен"),
+		renderRow(1, "ps1", ResourceTelemtConfig, true, ""),
+		renderRow(2, "ps2", ResourceMtgConfig, false, "not_assigned: не назначен"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if list, _, err = st.ListServers(ctx, "", "", 20, 0); err != nil {
+		t.Fatal(err)
+	}
+	if r := list[0].Render; !r.Equal || r.Status != RenderStatusEqual || r.NotAssigned != 1 || r.Errors != 0 {
+		t.Fatalf("сводка 1 с не назначенным релеем: %+v", r)
+	}
+	if r := list[1].Render; r.Equal || r.Status != RenderStatusUnmanaged || r.Errors != 0 {
+		t.Fatalf("сводка 2 без назначенных: %+v", r)
+	}
+	if err := st.SaveRender(ctx, []RenderRow{
+		renderRow(1, "pr1", ResourceTelemtConfig, true, ""),
+		renderRow(1, "ps1", ResourceTelemtConfig, false, ""),
+	}); err != nil {
+		t.Fatal(err)
 	}
 	rows, err := st.ListRender(ctx, 1)
 	if err != nil || len(rows) != 2 {
@@ -219,6 +244,15 @@ func TestIntegration_Render_SetConfigSource(t *testing.T) {
 	save(renderRow(2, "ps2", ResourceMtgConfig, true, ""))
 	if srv, err = st.SetConfigSource(ctx, 2, ConfigSourceTelemux, false); err != nil || srv.ConfigSource != ConfigSourceTelemux {
 		t.Fatalf("совпало: %v %q", err, srv.ConfigSource)
+	}
+	// Релею ресурс не назначен - цикл сборки его не сравнивает, переключение ждёт
+	// только машину за рубежом.
+	if _, err := st.pool.Exec(ctx, `UPDATE targets SET resources = '{}' WHERE code = 'pr1'`); err != nil {
+		t.Fatal(err)
+	}
+	save(renderRow(1, "ps1", ResourceTelemtConfig, true, ""), renderRow(2, "ps2", ResourceMtgConfig, true, ""))
+	if srv, err = st.SetConfigSource(ctx, 1, ConfigSourceTelemux, false); err != nil || srv.ConfigSource != ConfigSourceTelemux {
+		t.Fatalf("релей без ресурса: %v %q", err, srv.ConfigSource)
 	}
 	if _, err := st.SetConfigSource(ctx, 77, ConfigSourceBot, false); !errors.Is(err, ErrServerNotFound) {
 		t.Fatalf("нет сервера: %v", err)

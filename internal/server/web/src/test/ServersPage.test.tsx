@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
-import type { ServerInput } from '@/api/types';
+import type { Server, ServerInput } from '@/api/types';
 import ru from '@/i18n/ru.json';
 import ServersPage from '@/pages/servers/ServersPage';
 import { linkPreview, riskyChanges, toServerInput, emptyFormValues } from '@/pages/servers/serverModel';
@@ -209,11 +209,83 @@ describe('ServersPage: удаление', () => {
   });
 });
 
+describe('ServersPage: колонка «Конфиг»', () => {
+  const at = '2026-12-03T12:00:00Z';
+  type Summary = NonNullable<Server['render']>;
+  const summary = (over: Partial<Summary>): Summary => ({
+    rows: 2,
+    not_assigned: 0,
+    equal: false,
+    errors: 0,
+    status: 'differs',
+    rendered_at: at,
+    ...over,
+  });
+
+  it('not_assigned не расхождение: совпало / расхождение / не ведётся telemux', async () => {
+    mockFetch(
+      serversBackend({
+        servers: [
+          // ps7 совпал, релей aeza2 не назначен.
+          server(1, { render: summary({ not_assigned: 1, equal: true, status: 'equal' }) }),
+          // ps5 назначен и не совпал, релей pr1 не назначен.
+          server(2, { render: summary({ not_assigned: 1, status: 'differs' }) }),
+          // telemt-сервер: ресурс не назначен ни ps1, ни pr1 - конфиг кладёт бот.
+          server(3, { render: summary({ not_assigned: 2, status: 'unmanaged' }) }),
+          // Сравнения ещё не было - статуса нет.
+          server(4, { render: summary({ rows: 0, status: 'unmanaged', rendered_at: null }) }),
+        ],
+      }),
+    );
+    renderWithProviders(<ServersPage />);
+    await screen.findByText('Страна 1');
+
+    const status = (no: number) =>
+      within(row(no)).getByTestId(`config-${no}`).querySelector<HTMLElement>('[data-render-status]');
+    expect(status(1)?.dataset.renderStatus).toBe('equal');
+    expect(status(1)).toHaveTextContent(ru.render.equalShort);
+    expect(status(2)?.dataset.renderStatus).toBe('differs');
+    expect(status(2)).toHaveTextContent(ru.render.differsShort);
+    expect(status(3)?.dataset.renderStatus).toBe('unmanaged');
+    expect(status(3)).toHaveTextContent(ru.servers.configUnmanaged);
+    expect(status(3)).not.toHaveTextContent(ru.render.differsShort);
+    expect(status(4)).toBeNull();
+    expect(screen.getAllByText(ru.render.differsShort)).toHaveLength(1);
+  });
+});
+
+describe('ServersPage: добавление, пока бот читает свою базу', () => {
+  it('баннер «справочное» и «Добавить сервер» выключена с подсказкой; правка доступна', async () => {
+    mockFetch(serversBackend());
+    // Выключенная кнопка не ловит указатель - подсказку проверяем без этой проверки.
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    renderWithProviders(<ServersPage />);
+    await screen.findByText('Страна 1');
+
+    expect(screen.getByText(ru.servers.referenceOnly)).toBeInTheDocument();
+    const add = screen.getByRole('button', { name: new RegExp(ru.servers.add) });
+    expect(add).toBeDisabled();
+    await user.hover(add);
+    expect(await screen.findByText(ru.servers.addInBot)).toBeInTheDocument();
+    expect(within(row(1)).getByRole('button', { name: ru.servers.edit })).toBeEnabled();
+  });
+
+  it('после переключения бота на telemux - баннера нет, кнопка доступна мастеру', async () => {
+    mockFetch(serversBackend());
+    renderWithProviders(<ServersPage fromBot={false} />);
+    await screen.findByText('Страна 1');
+
+    expect(screen.queryByText(ru.servers.referenceOnly)).toBeNull();
+    const add = screen.getByRole('button', { name: new RegExp(ru.servers.add) });
+    await waitFor(() => expect(add).toBeEnabled());
+  });
+});
+
 describe('ServerForm: создание', () => {
   it('POST с корректным телом, пустые настройки не пишутся', async () => {
     const fetchFn = mockFetch(serversBackend());
     const user = userEvent.setup();
-    renderWithProviders(<ServersPage />);
+    renderWithProviders(<ServersPage fromBot={false} />);
     const dialog = await openCreate(user);
 
     await user.type(within(dialog).getByLabelText(ru.servers.no), '7');
@@ -279,7 +351,7 @@ describe('ServerForm: создание', () => {
   it('настройки строятся из каталога и фильтруются по движку', async () => {
     mockFetch(serversBackend());
     const user = userEvent.setup();
-    renderWithProviders(<ServersPage />);
+    renderWithProviders(<ServersPage fromBot={false} />);
     const dialog = await openCreate(user);
 
     await user.click(within(dialog).getByRole('tab', { name: /Настройки telemt/ }));
@@ -304,7 +376,7 @@ describe('ServerForm: создание', () => {
       }),
     );
     const user = userEvent.setup();
-    renderWithProviders(<ServersPage />);
+    renderWithProviders(<ServersPage fromBot={false} />);
     const dialog = await openCreate(user);
     await user.type(within(dialog).getByLabelText(ru.servers.no), '7');
     await user.type(within(dialog).getByLabelText(ru.servers.name), 'Нидерланды');
@@ -318,7 +390,7 @@ describe('ServerForm: создание', () => {
   it('пустой номер и название - запроса нет', async () => {
     const fetchFn = mockFetch(serversBackend());
     const user = userEvent.setup();
-    renderWithProviders(<ServersPage />);
+    renderWithProviders(<ServersPage fromBot={false} />);
     const dialog = await openCreate(user);
     await user.click(saveButton(dialog, ru.servers.form.create));
     expect((await within(dialog).findAllByText(ru.servers.form.required)).length).toBeGreaterThan(0);

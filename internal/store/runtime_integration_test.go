@@ -563,9 +563,11 @@ func TestIntegration_FleetTotalsAndMachineRuntime(t *testing.T) {
 	if err != nil || len(list) != 4 {
 		t.Fatalf("машины: %+v %v", list, err)
 	}
+	// Подключения машины - как на «Серверах»: telemt ответил - connections_total снимка
+	// (9), mtg не ответил и строк нет - 0; онлайн - a_1.
 	pr1 := list[0]
 	if pr1.Code != "pr1" || pr1.Host == nil || pr1.Host.CPUPct != 12.5 || pr1.TelemtAPIOK == nil || !*pr1.TelemtAPIOK ||
-		pr1.MtgAPIOK == nil || *pr1.MtgAPIOK || pr1.Connections != 3 || pr1.UsersOnline != 1 {
+		pr1.MtgAPIOK == nil || *pr1.MtgAPIOK || pr1.Connections != 9 || pr1.UsersOnline != 1 {
 		t.Fatalf("pr1: %+v", pr1)
 	}
 	ps6 := list[2]
@@ -574,7 +576,89 @@ func TestIntegration_FleetTotalsAndMachineRuntime(t *testing.T) {
 	}
 	// Пары идут тем же путём выборки: runtime-поля есть и там.
 	pairs, _, err := st.Pairs(ctx, 100, 0)
-	if err != nil || len(pairs) == 0 || pairs[0].Relay == nil || pairs[0].Relay.Connections != 3 {
+	if err != nil || len(pairs) == 0 || pairs[0].Relay == nil || pairs[0].Relay.Connections != 9 {
 		t.Fatalf("пары: %+v %v", pairs, err)
+	}
+}
+
+// Подключения машины в /api/v1/machines и истории нагрузки - одно правило с живыми
+// цифрами «Серверов» и сводкой «Подключений»: у mtg-ноды с ответившим API -
+// connections_total снимка (строк пользователей меньше: не у всех подключений есть
+// ключ), API не ответил - сумма строк последнего удачного снимка; продукты машины
+// складываются. Раньше машины считали только строки пользователей и расходились.
+func TestIntegration_MachineConnsMatchServers(t *testing.T) {
+	st := setupAll(t)
+	defer st.Close()
+	ctx := context.Background()
+	seedTargets(t, st, Target{Code: "pr5", Kind: "relay", Enabled: true},
+		Target{Code: "ps5", Kind: "exit", RelayCode: "pr5", Enabled: true})
+	mtgRep := func(apiOK bool, total int64, users ...RuntimeUser) RuntimeReport {
+		return RuntimeReport{Target: "ps5", AgentVersion: "v1", Host: &RuntimeHost{CPUPct: 1},
+			Mtg: &RuntimeMtg{Version: "m", APIOK: apiOK, ConnectionsTotal: total, Users: users}}
+	}
+	machine := func() Machine {
+		t.Helper()
+		list, _, err := st.Machines(ctx, MachineFilter{}, 100, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range list {
+			if m.Code == "ps5" {
+				return m
+			}
+		}
+		t.Fatal("ps5 нет в списке машин")
+		return Machine{}
+	}
+	live := func() LiveMachine {
+		t.Helper()
+		list := []Server{{Engine: "mtg", NodeCode: sp("ps5")}}
+		if err := st.fillLive(ctx, st.pool, list); err != nil {
+			t.Fatal(err)
+		}
+		return *list[0].Live.Node
+	}
+
+	// API ответил: снимок 9, строк пользователей на 6 (4 онлайн).
+	if err := st.RecordRuntime(ctx, mtgRep(true, 9,
+		RuntimeUser{Key: "a_1", Connections: 3}, RuntimeUser{Key: "b_2", Connections: 1},
+		RuntimeUser{Key: "c_3", Connections: 1}, RuntimeUser{Key: "d_4", Connections: 1},
+		RuntimeUser{Key: "e_5", Connections: 0})); err != nil {
+		t.Fatal(err)
+	}
+	m, lv := machine(), live()
+	if m.Connections != 9 || m.UsersOnline != 4 || m.Connections != lv.Connections || m.UsersOnline != lv.UsersOnline {
+		t.Fatalf("api ответил: машина %d/%d, «Серверы» %d/%d, нужно 9/4", m.Connections, m.UsersOnline, lv.Connections, lv.UsersOnline)
+	}
+	if err := st.RecordMetrics(ctx, "ps5"); err != nil {
+		t.Fatal(err)
+	}
+	var conns int64
+	var online int
+	if err := st.pool.QueryRow(ctx, `SELECT connections, users_online FROM machine_metrics WHERE code = 'ps5'`).
+		Scan(&conns, &online); err != nil {
+		t.Fatal(err)
+	}
+	if conns != 9 || online != 4 {
+		t.Fatalf("история нагрузки: %d/%d, нужно 9/4", conns, online)
+	}
+
+	// API не ответил: строки прошлого снимка остаются - сумма 6, как на «Серверах».
+	if err := st.RecordRuntime(ctx, mtgRep(false, 0)); err != nil {
+		t.Fatal(err)
+	}
+	m, lv = machine(), live()
+	if m.Connections != 6 || m.UsersOnline != 4 || m.Connections != lv.Connections {
+		t.Fatalf("api не ответил: машина %d/%d, «Серверы» %d/%d, нужно 6/4", m.Connections, m.UsersOnline, lv.Connections, lv.UsersOnline)
+	}
+
+	// Оба продукта на машине: telemt (снимок 9) + mtg (снимок 2); онлайн - уникальные ключи.
+	both := telemtRep("ps5", RuntimeUser{Key: "a_1", Connections: 2})
+	both.Mtg = &RuntimeMtg{APIOK: true, ConnectionsTotal: 2, Users: []RuntimeUser{{Key: "a_1", Connections: 1}, {Key: "m_1", Connections: 1}}}
+	if err := st.RecordRuntime(ctx, both); err != nil {
+		t.Fatal(err)
+	}
+	if m = machine(); m.Connections != 11 || m.UsersOnline != 2 {
+		t.Fatalf("telemt+mtg: %d/%d, нужно 11/2", m.Connections, m.UsersOnline)
 	}
 }

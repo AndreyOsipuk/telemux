@@ -28,3 +28,44 @@
 .address-visible {
   filter: none;
 }
+
+/* Ячейка «Код»: вид и код не переносятся, плашки - строкой ниже. */
+.machine-code-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 120px;
+}
+
+.machine-code-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.machine-code-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.machine-code-tags:empty {
+  display: none;
+}
+
+.machine-code-tags .ant-tag {
+  margin-inline-end: 0;
+}
+
+.relay-via {
+  white-space: nowrap;
+}
+
+.show-disabled {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}

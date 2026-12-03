@@ -85,8 +85,11 @@ export const api = {
     }),
 
   // ---- флот (/api/v1, постранично, limit до 100) ----
-  machines: (limit: number, offset: number) =>
-    request<Page<Machine>>(`/api/v1/machines?${paging(limit, offset)}`),
+  // enabled - фильтр по включённости (не задан - все машины).
+  machines: (limit: number, offset: number, enabled?: boolean) =>
+    request<Page<Machine>>(
+      `/api/v1/machines?${enabled === undefined ? '' : `enabled=${enabled}&`}${paging(limit, offset)}`,
+    ),
   machinesByKind: (kind: MachineKind, limit: number, offset: number) =>
     request<Page<Machine>>(`/api/v1/machines?kind=${kind}&${paging(limit, offset)}`),
   pairs: (limit: number, offset: number) => request<Page<Pair>>(`/api/v1/pairs?${paging(limit, offset)}`),

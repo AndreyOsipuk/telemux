@@ -112,9 +112,17 @@ func (s *Server) renderAll(ctx context.Context, in store.RenderInput, now time.T
 	}
 	// Ресурс машины, который собирают несколько серверов: кандидаты спорили бы
 	// друг с другом, поэтому такой ресурс не собирается вовсе.
+	// Релей без назначенного ресурса не собирается: в новой схеме он только
+	// пересылает трафик на машину за рубежом, его конфиг telemux не ведёт.
+	// Машины нет в снимке - задача остаётся (строка с ошибкой unknown).
+	assigned := func(target, resource string) bool {
+		m, ok := in.Machines[target]
+		return !ok || slices.Contains(m.Resources, resource)
+	}
+	jobs := func(srv store.Server) []render.Job { return store.DropUnassignedRelay(render.Jobs(srv), assigned) }
 	owners := map[string][]int{}
 	for _, srv := range in.Servers {
-		for _, j := range render.Jobs(srv) {
+		for _, j := range jobs(srv) {
 			k := store.CurrentKey(j.Target, j.Resource)
 			owners[k] = append(owners[k], srv.No)
 		}
@@ -122,7 +130,7 @@ func (s *Server) renderAll(ctx context.Context, in store.RenderInput, now time.T
 	var rows []store.RenderRow
 	published := false
 	for _, srv := range in.Servers {
-		for _, j := range render.Jobs(srv) {
+		for _, j := range jobs(srv) {
 			row := store.RenderRow{ServerNo: srv.No, Target: j.Target, Resource: j.Resource, RenderedAt: now}
 			key := store.CurrentKey(j.Target, j.Resource)
 			if sha, ok := in.Current[key]; ok {

@@ -47,8 +47,8 @@ type Machine struct {
 	// Ответил ли API продукта в последнем отчёте; nil - продукта нет или отчёта не было.
 	TelemtAPIOK *bool `json:"telemt_api_ok"`
 	MtgAPIOK    *bool `json:"mtg_api_ok"`
-	// Подключения и пользователи онлайн по строкам runtime_user_conns машины
-	// (как в /api/v1/connections): сумма подключений и пользователи с подключениями.
+	// Подключения и пользователи онлайн машины - по тому же правилу, что живые цифры
+	// «Серверов» и сводка «Подключений» (machineConnsJoin).
 	Connections int64 `json:"connections"`
 	UsersOnline int   `json:"users_online"`
 	// Сводный runtime-статус (online, stale, degraded, offline) - считает сервер
@@ -112,10 +112,7 @@ func (s *Store) queryMachines(ctx context.Context, db queryer, tail string, args
 		   FROM targets t
 		   LEFT JOIN agent_state a ON a.target = t.code
 		   LEFT JOIN agent_runtime r ON r.target = t.code
-		   LEFT JOIN LATERAL (
-		     SELECT sum(c.connections)::bigint AS conns,
-		            count(DISTINCT c.user_key) FILTER (WHERE c.connections > 0)::int AS online
-		       FROM runtime_user_conns c WHERE c.target = t.code) u ON TRUE
+		   `+machineConnsJoin("r", "t.code")+`
 		`+tail, args...)
 	if err != nil {
 		return nil, fmt.Errorf("machines: %w", err)
@@ -180,6 +177,26 @@ func (s *Store) queryMachines(ctx context.Context, db queryer, tail string, args
 // пары (R3.4); у остальных машин - NULL.
 const foreignBridgeExpr = `CASE WHEN t.kind = 'relay' THEN (a.relay_via IS NOT NULL AND NOT EXISTS (
 	SELECT 1 FROM targets x WHERE x.code = a.relay_via AND x.kind = 'exit' AND x.relay_code = t.code)) END`
+
+// machineConnsJoin - LEFT JOIN LATERAL u(conns, online) подключений машины: rt - алиас
+// её строки agent_runtime (может быть NULL), code - SQL-выражение кода машины.
+// Правило - одно с живыми цифрами «Серверов» (fillLive) и сводкой «Подключений»
+// (ConnectionsSummary): по каждому продукту (telemt, mtg) подключения - connections_total
+// снимка, если API продукта ответил, иначе сумма строк runtime_user_conns продукта;
+// conns - сумма по продуктам. Онлайн - уникальные пользователи с подключениями.
+// Прежняя сумма одних строк пользователей расходилась со «Серверами»: строки есть не
+// у всех подключений (у mtg - без ключа пользователя, у telemt - не везде).
+func machineConnsJoin(rt, code string) string {
+	return `LEFT JOIN LATERAL (
+		     SELECT (SELECT sum(CASE WHEN COALESCE(CASE WHEN jsonb_typeof(v.doc->'api_ok') = 'boolean' THEN (v.doc->>'api_ok')::boolean END, false)
+		                             THEN CASE WHEN jsonb_typeof(v.doc->'connections_total') = 'number'
+		                                       THEN (v.doc->>'connections_total')::bigint ELSE 0 END
+		                             ELSE (SELECT COALESCE(sum(c.connections), 0) FROM runtime_user_conns c
+		                                    WHERE c.target = ` + code + ` AND c.product = v.product) END)
+		               FROM (VALUES ('` + ProductTelemt + `', ` + rt + `.telemt), ('` + ProductMtg + `', ` + rt + `.mtg)) AS v(product, doc))::bigint AS conns,
+		            (SELECT count(DISTINCT c.user_key) FROM runtime_user_conns c
+		              WHERE c.target = ` + code + ` AND c.connections > 0)::int AS online) u ON TRUE`
+}
 
 // apiOKExpr - api_ok продукта из JSON-снимка: NULL, если продукта нет или поле не
 // булево (мусор в снимке не должен ронять выборку приведением типа).

@@ -367,3 +367,48 @@ func TestRender_SecondaryMtgRelay(t *testing.T) {
 		}
 	}
 }
+
+// Релей без назначенного ресурса не собирается (в новой схеме он только пересылает
+// трафик, конфиг кладёт бот); не назначенная машина за рубежом остаётся строкой
+// not_assigned для diff; назначенный релею ресурс собирается как раньше.
+func TestRender_UnassignedRelaySkipped(t *testing.T) {
+	s, _, fr := renderServer(false)
+	tm := store.Server{No: 1, Engine: "telemt", State: "active", ConfigSource: store.ConfigSourceBot,
+		TLSDomain: "www.example.com", RelayCode: strp("pr1"), NodeCode: strp("ps1"), Settings: map[string]string{}}
+	mtg5 := store.Server{No: 5, Engine: "mtg", TLSDomain: "five.example.com", State: "active",
+		ConfigSource: store.ConfigSourceBot, NodeCode: strp("ps5"), RelayCode: strp("pr1"),
+		Settings: map[string]string{"RELAY_MODE": "local-mtg"}}
+	mtg7 := store.Server{No: 7, Engine: "mtg", TLSDomain: "seven.example.com", State: "active",
+		ConfigSource: store.ConfigSourceBot, NodeCode: strp("ps7"), RelayCode: strp("aeza2"),
+		Settings: map[string]string{"RELAY_MODE": "local-mtg", "TELEMUX_RELAY_RESOURCE": "mtg.secondary.config"}}
+	in := store.RenderInput{Servers: []store.Server{tm, mtg5, mtg7}, Machines: map[string]store.RenderMachine{
+		"pr1":   {Code: "pr1", Kind: "relay", Address: "198.51.100.1", Enabled: true, Resources: []string{}},
+		"ps1":   {Code: "ps1", Kind: "exit", Address: "192.0.2.1", Enabled: true, Resources: []string{}},
+		"ps5":   {Code: "ps5", Kind: "exit", Enabled: true, Resources: []string{"mtg.config"}},
+		"aeza2": {Code: "aeza2", Kind: "relay", Enabled: true, Resources: []string{"mtg.secondary.config"}},
+		"ps7":   {Code: "ps7", Kind: "exit", Enabled: true, Resources: []string{"mtg.config"}},
+	}, Current: map[string]string{}}
+	rows, _ := s.renderAll(context.Background(), in, time.Now())
+	got := map[string]string{}
+	for _, r := range rows {
+		got[fmt.Sprintf("%d/%s/%s", r.ServerNo, r.Target, r.Resource)] = r.Error
+	}
+	want := map[string]string{
+		"1/ps1/telemt.config":          "not_assigned",
+		"5/ps5/mtg.config":             "",
+		"7/aeza2/mtg.secondary.config": "",
+		"7/ps7/mtg.config":             "",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("строки %v, ждали %v", got, want)
+	}
+	for k, prefix := range want {
+		e, ok := got[k]
+		if !ok || !strings.HasPrefix(e, prefix) || (prefix == "" && e != "") {
+			t.Fatalf("%s: есть=%v ошибка=%q", k, ok, e)
+		}
+	}
+	if fr.published != 0 {
+		t.Fatalf("bot-серверы не публикуются: %d", fr.published)
+	}
+}

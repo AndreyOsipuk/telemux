@@ -48,6 +48,27 @@ describe('machineUsage', () => {
   });
 });
 
+describe('machineUsage: ноды mtg', () => {
+  // mtg-нода за релеем без своего mtg видит клиентов сама: её цифры - те же, что у ноды
+  // на «Серверах», поэтому она serving, а не серый выход с прочерком.
+  const u = machineUsage([
+    server(5, { engine: 'mtg', relay_code: 'pr5', node_code: 'ps5', relay_only: true, endpoints: [endpoint('ee')] }),
+    server(8, { engine: 'mtg', relay_code: null, node_code: 'ps8', relay_only: false, endpoints: [] }),
+    server(7, { engine: 'mtg', relay_code: 'pr7', node_code: 'ps7', relay_only: true, settings: { RELAY_MODE: 'local-mtg' }, endpoints: [endpoint('ee')] }),
+    server(6, { engine: 'mtg', relay_code: 'pr6', node_code: 'ps6', relay_only: true, node_retired: true, endpoints: [endpoint('ee')] }),
+  ]);
+
+  it.each([
+    ['ps5', 'serving'],
+    ['pr5', 'serving'],
+    ['ps8', 'serving'],
+    ['ps7', 'exit'],
+    ['ps6', 'retired'],
+  ])('%s -> %s', (code, want) => {
+    expect(u.get(code)).toBe(want);
+  });
+});
+
 describe('ConnectionsPage: машины без клиентов', () => {
   it('выход - серый прочерк вместо 0, выведенная - метка и серая строка', async () => {
     const sum = (m: string) => ({ machine: m, product: 'telemt' as const, connections_total: 0, users_online: 0, seen_at: NOW_ISO(), stale: false, api_ok: true });
@@ -78,5 +99,32 @@ describe('ConnectionsPage: машины без клиентов', () => {
     const ps3 = await row('ps3');
     expect(await within(ps3).findByText(ru.usage.retired)).toBeInTheDocument();
     expect(ps3).toHaveClass('row-off');
+  });
+});
+
+describe('ConnectionsPage: mtg-нода за релеем', () => {
+  it('в «Сводке по машинам» у ноды mtg - цифры снимка, как на «Серверах», а не прочерк', async () => {
+    mockFetch((url) => {
+      const p = urlPath(url);
+      if (p === '/api/v1/connections/summary')
+        return {
+          body: pageOf(
+            [{ machine: 'ps5', product: 'mtg' as const, connections_total: 9, users_online: 4, seen_at: NOW_ISO(), stale: false, api_ok: true }],
+            url,
+          ),
+        };
+      if (p === '/api/v1/connections') return { body: pageOf([], url) };
+      if (p === '/api/v1/servers')
+        return {
+          body: pageOf([server(5, { engine: 'mtg', relay_code: 'pr5', node_code: 'ps5', relay_only: true, endpoints: [endpoint('ee')] })], url),
+        };
+      return undefined;
+    });
+    renderWithProviders(<ConnectionsPage />);
+    const summary = screen.getByTestId('connections-summary');
+    await within(summary).findAllByText('ps5');
+    const row = summary.querySelector<HTMLElement>('tr[data-row-key="ps5"]')!;
+    expect(await within(row).findByText('9 подкл. · 4 онлайн')).toBeInTheDocument();
+    expect(within(row).queryByTestId('idle-count')).toBeNull();
   });
 });

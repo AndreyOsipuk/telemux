@@ -56,7 +56,7 @@ describe('RelayPathCell R3.5', () => {
     renderWithProviders(<RelayPathCell m={machine('pr2', { kind: 'relay', relay_via: 'ps9' })} path={paths.get('pr2')} />);
     expect(screen.getByText(ru.fleet.pairStatus.down)).toBeInTheDocument();
     expect(screen.getByText(ru.fleet.foreignBridge)).toBeInTheDocument();
-    expect(screen.getByText('ps9')).toBeInTheDocument();
+    expect(screen.getByTestId('relay-via')).toHaveTextContent(ru.fleet.viaBridge.replace('{{code}}', 'ps9'));
   });
 
   it('релей без своих нод', () => {

@@ -170,7 +170,11 @@
     "clusterEmpty": "No control nodes yet",
     "total": "Machines",
     "online": "Agent online",
-    "offline": "Offline (silent over 10 minutes)"
+    "offline": "Offline (silent over 10 minutes)",
+    "moreDisabled_one": "{{count}} more disabled",
+    "moreDisabled_other": "{{count}} more disabled",
+    "showDisabled": "show disabled",
+    "showDisabledHint": "Disabled machines are hidden from the machine and version tables"
   },
   "sync": {
     "runNow": "Sync now",
@@ -247,7 +251,12 @@
     "entryChecked": "entry checked by {{exit}}: {{ok}}/{{total}}",
     "entryStale": "report from {{exit}} is older than 10 minutes - do not trust the summary",
     "entryFailed": "failing: {{names}}",
-    "entryAt": "exit report: {{when}}"
+    "entryAt": "exit report: {{when}}",
+    "pathColumn": "Relay / bridge",
+    "pathColumnHint": "For an exit - its relay and the bridge path status. For a relay - whose bridge it currently goes through and the result of its entry checks by the exits.",
+    "viaBridge": "via bridge {{code}}",
+    "entriesSummary": "entries {{ok}}/{{total}}",
+    "entriesHint": "The relay entries are checked by its exits; an exit counts when all its probes passed and the report is fresh"
   },
   "driftReason": {
     "behind": "behind",
@@ -364,12 +373,18 @@
       "no_agent": "agent not installed",
       "degraded": "product not responding",
       "apply_failed": "revision failed",
-      "behind": "revision not applied yet"
+      "behind": "revision not applied yet",
+      "path_down": "relay entry unreachable",
+      "telegram_down": "node cannot reach Telegram",
+      "pair_down": "relay down",
+      "no_exit": "relay has no own nodes",
+      "foreign_bridge": "relay via foreign bridge"
     },
+    "entryFailed": "entry {{name}} from {{node}}: {{error}}",
     "recentEvents": "Recent alerts",
     "allEvents": "All events",
     "logErrors": "Log errors in 24 hours",
-    "logErrorsHint": "by user and error kind, most frequent first"
+    "logErrorsHint": "users first by frequency, rows without a user collapsed per machine"
   },
   "connections": {
     "summaryTitle": "Per-machine summary",
@@ -587,7 +602,11 @@
       "bad_endpoint": "Invalid endpoint"
     },
     "config": "Config",
-    "configHint": "Who publishes the server machine configs and whether the telemux build matches the current ones"
+    "configHint": "Who publishes the server machine configs and whether the telemux build matches the current ones",
+    "configUnmanaged": "not managed by telemux",
+    "configUnmanagedHint": "No server machine has the config resource assigned: the bot puts the config, nothing to compare",
+    "configDiffersHint": "Assigned resources compared: {{rows}}, not built: {{errors}}. Resources not assigned to machines are not counted",
+    "addInBot": "The bot still reads servers from its own database: a new server is created in the bot first"
   },
   "machine": {
     "enabledAria": "Machine {{code}} enabled",
@@ -705,7 +724,6 @@
     "differs": "differs",
     "equalShort": "match",
     "differsShort": "mismatch",
-    "summaryHint": "Resources compared: {{rows}}, not built or not assigned: {{errors}}",
     "currentSha": "Current revision (sha)",
     "candidateSha": "telemux build (sha)",
     "renderedAt": "Built at",
@@ -753,22 +771,20 @@
     "empty": "No machines with telemt or mtg-multi",
     "unknown": "version unknown",
     "custom": "custom build",
-    "customHint": "A version with a suffix after X.Y.Z is a separate build (for example with the webalias patch). A release on the same core is not offered.",
+    "customHint": "A version with a suffix after X.Y.Z is a separate build (for example with the webalias patch). An update from GitHub releases would replace it and wipe the changes, so a custom build has no update button - build and install a new version by hand.",
+    "customLatest": "GitHub release: {{latest}}",
     "pending": "updating to {{to}}",
     "failed": "failed to update to {{to}}",
     "available": "{{latest}} available",
     "update": "Update",
-    "updateAnyway": "Update anyway",
     "updateAria": "Update {{product}} on {{code}}",
     "machineDisabled": "The machine is disabled - enable it first",
     "started": "{{code}}: {{product}} update to {{to}} started",
     "confirmTitle": "Update {{product}} on {{code}} to {{to}}?",
     "confirmText": "The master downloads the GitHub release and verifies its checksum; the agent replaces the binary and restarts the service - connections on the machine drop. If the service does not come up, the agent restores the previous version.",
-    "customTitle": "{{code}} runs a custom {{product}} build - replace it with the release?",
-    "customText": "Now {{current}}, release {{latest}}. The custom build changes (for example webalias) are lost and connections on the machine drop.",
     "forceOk": "Replace anyway",
     "force": {
-      "custom_build": "The machine runs a custom build - replace it with the release?",
+      "custom_build": "The machine runs a custom build - replace it with the release? Its changes (for example webalias) are lost.",
       "not_newer": "The release is not newer than the current version - install anyway?"
     },
     "unsupported": "The master cannot update telemt and mtg-multi yet - this arrives with a telemux update.",

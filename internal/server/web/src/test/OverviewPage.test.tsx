@@ -5,10 +5,10 @@ import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import { FLEET_REFRESH_MS, qk } from '@/api/queries';
-import type { Machine } from '@/api/types';
+import type { ExitProbeResult, Machine, Pair } from '@/api/types';
 import ru from '@/i18n/ru.json';
 import OverviewPage, { fleetProblems } from '@/pages/overview/OverviewPage';
-import { NOW_ISO, machine, machineRuntime, overviewOf, runtimeMachine, urlPath } from './fleet-fixtures';
+import { NOW_ISO, machine, machineRuntime, overviewOf, pageOf, pairMachine, runtimeMachine, urlPath } from './fleet-fixtures';
 import { mockFetch, renderWithProviders } from './test-utils';
 
 afterEach(() => {
@@ -56,7 +56,120 @@ describe('fleetProblems', () => {
   });
 });
 
+const entryProbe = (over: Partial<ExitProbeResult> = {}): ExitProbeResult => ({
+  id: 'p-4-ee',
+  name: 'aeza2-ee',
+  kind: 'relay_entry',
+  target: '1.2.3.4:443',
+  sni: 'ee.example.com',
+  relay_code: 'aeza2',
+  server_no: 4,
+  ok: false,
+  error: 'TLS timeout',
+  ms: 5000,
+  at: NOW_ISO(),
+  ...over,
+});
+const tgProbe = (over: Partial<ExitProbeResult> = {}): ExitProbeResult => ({
+  id: 'telegram',
+  name: 'telegram',
+  kind: 'telegram',
+  target: '149.154.167.51:443',
+  ok: true,
+  error: '',
+  ms: 40,
+  at: NOW_ISO(),
+  ...over,
+});
+const relay = (code: string, over: Partial<Machine> = {}) => runtimeMachine(code, { kind: 'relay', ...over });
+const pairOf = (relayCode: string, status: Pair['status'], exits: string[] = []): Pair => ({
+  relay: pairMachine(relayCode, { kind: 'relay' }),
+  status,
+  exits: exits.map((c) => pairMachine(c, { relay_code: relayCode })),
+});
+const brief = (ps: ReturnType<typeof fleetProblems>) =>
+  ps.map((p) => `${p.machine.code}:${p.kind}:${p.entry ? `${p.entry.name}@${p.entry.node} ${p.entry.error}` : (p.detail ?? '')}`);
+
+describe('fleetProblems - аварии пути', () => {
+  it('проваленный вход релея с ноды - path_down с входом, нодой и ошибкой', () => {
+    const ms = [relay('aeza2'), runtimeMachine('ps4', { relay_code: 'aeza2', probes: [entryProbe(), tgProbe()] })];
+    expect(brief(fleetProblems(ms))).toEqual(['ps4:path_down:aeza2-ee@ps4 TLS timeout']);
+  });
+
+  it('несколько проваленных входов - отдельные проблемы с разными ключами', () => {
+    const ms = [
+      relay('aeza2'),
+      runtimeMachine('ps4', { probes: [entryProbe(), entryProbe({ id: 'p-5-dd', name: 'aeza2-dd', error: 'connection refused' })] }),
+    ];
+    const ps = fleetProblems(ms);
+    expect(brief(ps)).toEqual(['ps4:path_down:aeza2-ee@ps4 TLS timeout', 'ps4:path_down:aeza2-dd@ps4 connection refused']);
+    expect(new Set(ps.map((p) => p.key)).size).toBe(2);
+  });
+
+  it('нода не видит Telegram - проблема; недоступные DC при ok - нет', () => {
+    const ms = [
+      runtimeMachine('ps4', { probes: [tgProbe({ ok: false, error: 'все DC недоступны' })] }),
+      runtimeMachine('ps8', { probes: [tgProbe({ ok: true, error: 'DC5' })] }),
+    ];
+    expect(brief(fleetProblems(ms))).toEqual(['ps4:telegram_down:все DC недоступны']);
+  });
+
+  it('выключенная или выведенная машина с провалом - не проблема', () => {
+    const ms = [
+      relay('aeza2'),
+      runtimeMachine('off', { enabled: false, probes: [entryProbe(), tgProbe({ ok: false, error: 'x' })] }),
+      runtimeMachine('old', { probes: [entryProbe(), tgProbe({ ok: false, error: 'x' })] }),
+    ];
+    expect(fleetProblems(ms, (c) => c === 'old')).toEqual([]);
+  });
+
+  it('вход выключенного релея не тревожит', () => {
+    const ms = [relay('aeza2', { enabled: false }), runtimeMachine('ps4', { probes: [entryProbe()] })];
+    expect(fleetProblems(ms)).toEqual([]);
+  });
+
+  it('пробы молчащей ноды не учитываются - есть только silent', () => {
+    const ms = [relay('aeza2'), machine('ps4', { runtime_status: 'offline', probes: [entryProbe()] })];
+    expect(brief(fleetProblems(ms))).toEqual(['ps4:silent:']);
+  });
+
+  it('пары: релей упал, без своих нод; выключенный релей и пара ok - нет', () => {
+    const ms = [relay('r-down'), relay('r-lone'), relay('r-ok'), relay('r-off', { enabled: false })];
+    const pairs: Pair[] = [
+      pairOf('r-down', 'down', ['e1']),
+      pairOf('r-lone', 'no_exit'),
+      pairOf('r-ok', 'ok', ['e2']),
+      pairOf('r-off', 'down', ['e3']),
+      { exits: [pairMachine('orphan')], relay: null },
+    ];
+    expect(brief(fleetProblems(ms, undefined, pairs))).toEqual(['r-down:pair_down:', 'r-lone:no_exit:']);
+  });
+
+  it('релей пришёл через чужой мост - foreign_bridge', () => {
+    const ms = [relay('aeza2', { foreign_bridge: true, relay_via: 'ps9' })];
+    expect(brief(fleetProblems(ms))).toEqual(['aeza2:foreign_bridge:ps9']);
+  });
+});
+
 describe('OverviewPage', () => {
+  it('аварии пути - в «Требует внимания» и в плитке проблем', async () => {
+    const ms = [relay('aeza2'), runtimeMachine('ps4', { relay_code: 'aeza2', probes: [entryProbe(), tgProbe({ ok: false, error: 'DC down' })] })];
+    mockFetch((url) => {
+      if (url === '/api/v1/overview') return { body: overviewOf(ms) };
+      if (urlPath(url) === '/api/v1/pairs') return { body: pageOf([pairOf('aeza2', 'down', ['ps4'])], url) };
+      return undefined;
+    });
+
+    renderWithProviders(<OverviewPage />);
+
+    await within(screen.getByTestId('overview-problems')).findByText(ru.overview.problemKind.pair_down);
+    expect(within(problemRow('aeza2', 'pair_down')).getByText(ru.overview.problemKind.pair_down)).toBeInTheDocument();
+    expect(within(problemRow('ps4', 'path_down')).getByText('вход aeza2-ee с ps4: TLS timeout')).toBeInTheDocument();
+    expect(within(problemRow('ps4', 'telegram_down')).getByText('DC down')).toBeInTheDocument();
+    expect(within(screen.getByTestId('tile-problems')).getByText(ru.overview.problemsOpen).closest('.ant-statistic')).toHaveTextContent('3');
+    expect(screen.queryByText(ru.overview.noProblems)).not.toBeInTheDocument();
+  });
+
   it('плитки: машины, подключения, проблемы, сертификаты', async () => {
     mockFetch((url) => (url === '/api/v1/overview' ? { body: overviewOf(MACHINES) } : undefined));
 

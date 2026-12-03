@@ -7,7 +7,7 @@ import userEvent from '@testing-library/user-event';
 import { FLEET_REFRESH_MS, qk } from '@/api/queries';
 import type { ClusterNode, Machine } from '@/api/types';
 import ru from '@/i18n/ru.json';
-import NodesPage, { NODE_STALE_SECONDS, nodeStatus } from '@/pages/nodes/NodesPage';
+import NodesPage, { NODE_STALE_SECONDS, fleetCounts, nodeStatus } from '@/pages/nodes/NodesPage';
 import { cert, connection, logEntry, machine, machineRuntime, overviewOf, pageOf, runtimeMachine, urlParam, urlPath } from './fleet-fixtures';
 import { mockFetch, renderWithProviders } from './test-utils';
 
@@ -65,9 +65,15 @@ const MACHINES: Machine[] = [
   machine('exit-new', { relay_code: 'relay-a', seen_at: null, agent_version: undefined, observed: [], enabled: false }),
 ];
 
+// Список машин как у мастера: enabled=true/false фильтрует по включённости.
+function machinesPage(all: Machine[], url: string) {
+  const en = urlParam(url, 'enabled');
+  return pageOf(en === null ? all : all.filter((m) => String(m.enabled) === en), url);
+}
+
 function backend(machines: Machine[], nodes: ClusterNode[] = []) {
   return (url: string) => {
-    if (urlPath(url) === '/api/v1/machines') return { body: pageOf(machines, url) };
+    if (urlPath(url) === '/api/v1/machines') return { body: machinesPage(machines, url) };
     if (url === '/api/nodes') return { body: { nodes } };
     return undefined;
   };
@@ -84,6 +90,7 @@ const fleetRow = (code: string) => {
 describe('NodesPage: машины флота', () => {
   it('код, вид, релей, агент и мост, видели, проверки, ресурсы', async () => {
     const fetchFn = mockFetch(backend(MACHINES));
+    const user = userEvent.setup();
 
     renderWithProviders(<NodesPage />);
     await within(screen.getByTestId('fleet-machines')).findByText('0.6.1');
@@ -106,12 +113,38 @@ describe('NodesPage: машины флота', () => {
     expect(within(exit).getByText('tunnel down')).toBeInTheDocument();
     expect(within(exit).getByText(ru.fleet.noResources)).toBeInTheDocument();
 
+    // Выключенная машина по умолчанию скрыта, мастеру уходит enabled=true.
+    expect(within(screen.getByTestId('fleet-machines')).queryByText('exit-new')).not.toBeInTheDocument();
+    const calls = () => fetchFn.mock.calls.map(([u]) => String(u)).filter((u) => u.startsWith('/api/v1/machines'));
+    expect(calls()[0]).toBe('/api/v1/machines?enabled=true&limit=20&offset=0');
+
+    await user.click(screen.getByTestId('show-disabled'));
+    await within(screen.getByTestId('fleet-machines')).findByText('exit-new');
     const fresh = fleetRow('exit-new');
     expect(within(fresh).getByText(ru.fleet.noAgent)).toBeInTheDocument();
-    expect(within(fresh).getByText(ru.nodes.disabled)).toBeInTheDocument();
+    // «выключена» - под кодом, а не рядом с ним (иначе код сжимается в столбик).
+    const code = within(fresh).getByTestId('code-exit-new');
+    expect(code.querySelector('.machine-code-line')).toHaveTextContent('exit-new');
+    expect(code.querySelector('.machine-code-line')).not.toHaveTextContent(ru.nodes.disabled);
+    expect(code.querySelector('.machine-code-tags')).toHaveTextContent(ru.nodes.disabled);
+    expect(calls()).toContain('/api/v1/machines?limit=20&offset=0');
+  });
 
-    const calls = fetchFn.mock.calls.map(([u]) => String(u)).filter((u) => u.startsWith('/api/v1/machines'));
-    expect(calls[0]).toBe('/api/v1/machines?limit=20&offset=0');
+  it('колонок с версиями telemt и mtg-multi в таблице машин нет; колонка пути подписана', async () => {
+    mockFetch(backend([runtimeMachine('ps5', { telemt_version: '3.5.17', mtg_version: '1.15.0-webalias' })]));
+
+    renderWithProviders(<NodesPage />);
+    const fleet = screen.getByTestId('fleet-machines');
+    await within(fleet).findByText('ps5');
+
+    const headers = within(fleet)
+      .getAllByRole('columnheader')
+      .map((h) => h.textContent);
+    expect(headers).not.toContain('telemt');
+    expect(headers).not.toContain('mtg-multi');
+    expect(headers).toContain(ru.fleet.pathColumn);
+    expect(within(fleet).queryByText('3.5.17')).not.toBeInTheDocument();
+    expect(within(fleet).queryByText('1.15.0-webalias')).not.toBeInTheDocument();
   });
 
   it('пустой флот - «Машин флота пока нет»', async () => {
@@ -136,7 +169,7 @@ describe('NodesPage: машины флота', () => {
 
     expect(await within(fleet).findByText('m-21')).toBeInTheDocument();
     expect(within(fleet).queryByText('m-01')).not.toBeInTheDocument();
-    expect(fetchFn.mock.calls.map(([u]) => String(u))).toContain('/api/v1/machines?limit=20&offset=20');
+    expect(fetchFn.mock.calls.map(([u]) => String(u))).toContain('/api/v1/machines?enabled=true&limit=20&offset=20');
   });
 
   it('500 у машин флота - понятный текст, реестр узлов при этом виден', async () => {
@@ -170,7 +203,7 @@ describe('NodesPage: машины флота', () => {
     const { queryClient } = renderWithProviders(<NodesPage />);
     await within(screen.getByTestId('fleet-machines')).findByText('0.6.1');
 
-    const q = queryClient.getQueryCache().find({ queryKey: qk.machines(20, 0) });
+    const q = queryClient.getQueryCache().find({ queryKey: qk.machines(20, 0, true) });
     expect((q?.options as { refetchInterval?: unknown }).refetchInterval).toBe(FLEET_REFRESH_MS);
   });
 });
@@ -248,23 +281,41 @@ describe('NodesPage: runtime машин и карточка машины', () =>
     };
   }
 
-  it('версия telemt не как у большинства флота - подсвечена', async () => {
+  it('карточки считают только включённые машины, выключенные - подписью', async () => {
     const ms: Machine[] = [
-      runtimeMachine('a', { telemt_version: '3.5.17' }),
-      runtimeMachine('b', { telemt_version: '3.5.17' }),
-      runtimeMachine('c', { telemt_version: '3.5.10' }),
+      runtimeMachine('ps2'),
+      runtimeMachine('ps3', { runtime_status: 'degraded' }),
+      machine('ps4', { runtime_status: 'offline' }),
+      // Выключенные: одна ещё шлёт отчёты - в «Агент в сети» её тоже не считаем.
+      runtimeMachine('pr2', { enabled: false }),
+      machine('pr3', { enabled: false, runtime_status: 'offline' }),
     ];
+    // Мастер считает total и online по всем машинам, silent - по включённым.
     mockFetch((url) => {
       const path = urlPath(url);
-      if (path === '/api/v1/machines') return { body: pageOf(ms, url) };
-      if (path === '/api/v1/overview') return { body: overviewOf(ms) };
+      if (path === '/api/v1/machines') return { body: machinesPage(ms, url) };
+      if (path === '/api/v1/overview') return { body: overviewOf(ms, { machines: { total: 5, online: 3, silent: 1 } }) };
       if (url === '/api/nodes') return { body: { nodes: [] } };
       return undefined;
     });
+
     renderWithProviders(<NodesPage />);
-    const tag = await screen.findByTestId('version-differs');
-    expect(tag).toHaveTextContent('3.5.10');
-    expect(screen.getAllByTestId('version-differs')).toHaveLength(1);
+
+    const counters = await screen.findByTestId('fleet-counters');
+    expect(within(counters).getByText(ru.nodes.total).closest('.ant-statistic')).toHaveTextContent('3');
+    expect(within(counters).getByText(ru.nodes.online).closest('.ant-statistic')).toHaveTextContent('2');
+    expect(within(counters).getByText(ru.nodes.offline).closest('.ant-statistic')).toHaveTextContent('1');
+    expect(within(counters).getByTestId('fleet-disabled-count')).toHaveTextContent('ещё 2 выключены');
+  });
+
+  it('обрезанный обзор - итоги мастера как есть, без подписи о выключенных', () => {
+    const ms = [runtimeMachine('a'), machine('b', { enabled: false })];
+    expect(fleetCounts(overviewOf(ms, { truncated: true, machines: { total: 900, online: 700, silent: 5 } }))).toEqual({
+      total: 900,
+      online: 700,
+      silent: 5,
+      disabled: 0,
+    });
   });
 
   it('карточки «всего / в сети / не в сети» и runtime-колонки', async () => {
@@ -276,13 +327,13 @@ describe('NodesPage: runtime машин и карточка машины', () =>
     expect(within(counters).getByText(ru.nodes.total).closest('.ant-statistic')).toHaveTextContent('3');
     expect(within(counters).getByText(ru.nodes.online).closest('.ant-statistic')).toHaveTextContent('2');
     expect(within(counters).getByText(ru.nodes.offline).closest('.ant-statistic')).toHaveTextContent('1');
+    expect(within(counters).queryByTestId('fleet-disabled-count')).not.toBeInTheDocument();
 
-    await within(screen.getByTestId('fleet-machines')).findByText('2.1.7');
+    await within(screen.getByTestId('fleet-machines')).findAllByText('12.5%');
     const relay = fleetRow('relay-a');
     expect(within(relay).getByText(ru.status.online)).toBeInTheDocument();
     expect(within(relay).getByText('12.5%')).toBeInTheDocument();
     expect(within(relay).getByText('3 д')).toBeInTheDocument();
-    expect(within(relay).getByText('3.5.17')).toBeInTheDocument();
     expect(within(fleetRow('exit-a1')).getByText(ru.status.degraded)).toBeInTheDocument();
     expect(within(fleetRow('exit-old')).getByText(ru.status.offline)).toBeInTheDocument();
   });
@@ -293,7 +344,7 @@ describe('NodesPage: runtime машин и карточка машины', () =>
     const calls = () => fetchFn.mock.calls.map(([u]) => String(u));
 
     renderWithProviders(<NodesPage />);
-    await within(screen.getByTestId('fleet-machines')).findByText('2.1.7');
+    await within(screen.getByTestId('fleet-machines')).findAllByText('12.5%');
     await user.click(fleetRow('relay-a'));
 
     // «Состояние» - runtime целиком.

@@ -234,8 +234,8 @@ func hostNum(key string) string {
 }
 
 // RecordMetrics пишет строку истории нагрузки машины из её последнего
-// runtime-снимка (agent_runtime) и подключений (runtime_user_conns - как в
-// /api/v1/machines). Время округляется до минуты; повтор в ту же минуту
+// runtime-снимка (agent_runtime) и подключений (machineConnsJoin - как в
+// /api/v1/machines и на «Серверах»). Время округляется до минуты; повтор в ту же минуту
 // перезаписывает строку. Нет снимка - ничего не пишется.
 func (s *Store) RecordMetrics(ctx context.Context, code string) error {
 	_, err := s.pool.Exec(ctx,
@@ -245,10 +245,7 @@ func (s *Store) RecordMetrics(ctx context.Context, code string) error {
 		        `+hostNum("net_rx_mbps")+` * 1e6, `+hostNum("net_tx_mbps")+` * 1e6,
 		        COALESCE(u.conns, 0), COALESCE(u.online, 0)
 		   FROM agent_runtime r
-		   LEFT JOIN LATERAL (
-		     SELECT sum(c.connections)::bigint AS conns,
-		            count(DISTINCT c.user_key) FILTER (WHERE c.connections > 0)::int AS online
-		       FROM runtime_user_conns c WHERE c.target = r.target) u ON TRUE
+		   `+machineConnsJoin("r", "r.target")+`
 		  WHERE r.target = $1
 		 ON CONFLICT (code, at) DO UPDATE
 		   SET cpu = EXCLUDED.cpu, mem = EXCLUDED.mem, disk = EXCLUDED.disk, load1 = EXCLUDED.load1,

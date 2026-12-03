@@ -1,36 +1,40 @@
 // «Машины»: два раздела.
 // 1. Машины флота (/api/v1/machines): сверху карточки «всего / в сети / не в сети»
-//    (/api/v1/overview), в таблице - код, вид, runtime-статус, нагрузка (CPU, память,
-//    диск), аптайм, подключения и онлайн, версии telemt, mtg и агента, релей и статус
-//    пары «релей - своя нода» (/api/v1/pairs), «видели N назад», проверки и ресурсы. Постранично. Клик по строке - карточка машины;
-//    кнопка «Добавить машину», у каждой машины - «Команда установки» агента,
-//    переключатель «включена» и удаление (только выключенной).
+//    по включённым машинам (/api/v1/overview), в таблице - код, вид, runtime-статус,
+//    нагрузка (CPU, память, диск), аптайм, подключения и онлайн, версия агента, релей
+//    или мост и статус пути (/api/v1/pairs), «видели N назад», проверки и ресурсы.
+//    Версии telemt и mtg-multi - только в «Версиях и обновлениях» и карточке машины.
+//    Постранично. Клик по строке - карточка машины; кнопка «Добавить машину», у каждой
+//    машины - «Команда установки» агента, переключатель «включена» и удаление (только
+//    выключенной). Выключенные машины скрыты из таблиц машин и версий, пока не включён
+//    переключатель «показать выключенные».
 // 2. Узлы управления кластером (/api/nodes) - мастер и реплики самого telemux: роль,
 //    адрес (скрыт по умолчанию, как в 3x-ui), статус по последнему heartbeat.
 
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useIsFetching, useQueryClient } from '@tanstack/react-query';
-import { Button, Card, Col, Row, Space, Statistic, Table, Tag, Tooltip, Typography } from 'antd';
+import { Button, Card, Col, Row, Space, Statistic, Switch, Table, Tag, Tooltip, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { EyeInvisibleOutlined, EyeOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 
 import { useIsMaster, useMachineUsage, useMachines, useNodes, useOverview } from '@/api/queries';
-import type { ClusterNode, Machine, MachineStatus } from '@/api/types';
+import type { ClusterNode, Machine, MachineStatus, Overview } from '@/api/types';
 import ErrorAlert from '@/components/ErrorAlert';
-import { CheckTags, KindTag, ResourceTags, resourceRows } from '@/components/FleetTags';
+import { CheckTags, ResourceTags, resourceRows } from '@/components/FleetTags';
 import { JoinCommandButton } from '@/components/JoinCommand';
 import { MachineActions } from '@/components/MachineActions';
 import { IdleCount, UsageTag } from '@/components/UsageTag';
 import { offUsage } from '@/utils/machineUsage';
 import MachineDrawer from '@/components/MachineDrawer';
 import { RelayPathCell, useRelayPaths } from '@/components/RelayPath';
-import { majorityVersion, useRuntimeColumns } from '@/components/MachineCells';
+import { useRuntimeColumns } from '@/components/MachineCells';
 import { usePaging } from '@/hooks/usePaging';
 import StatusCell from '@/components/StatusDot';
 import { secondsSince, useNow, useRelativeTime } from '@/hooks/useRelativeTime';
 import { formatDateTime } from '@/utils/format';
 import AddMachineModal from './AddMachineModal';
+import MachineCodeCell from './MachineCodeCell';
 import StackCard from './StackCard';
 import './NodesPage.css';
 
@@ -43,17 +47,46 @@ export function nodeStatus(n: ClusterNode, now: number): MachineStatus {
   return age <= NODE_STALE_SECONDS ? 'online' : 'offline';
 }
 
-// Карточки над таблицей: всего машин, с агентом в сети, не в сети (молчат дольше 10 минут).
+export interface FleetCounts {
+  total: number;
+  online: number;
+  silent: number;
+  disabled: number;
+}
+
+// Итоги для карточек - по включённым машинам. Мастер считает total и online по всем
+// машинам (silent - уже только по включённым), поэтому, пока список обзора полный,
+// total и online пересчитываются по нему; обрезанный список (больше 500 машин) - итоги
+// мастера как есть, без подписи о выключенных.
+export function fleetCounts(o: Pick<Overview, 'machines' | 'data' | 'truncated'>): FleetCounts {
+  const m = o.machines;
+  if (o.truncated) return { total: m.total, online: m.online, silent: m.silent, disabled: 0 };
+  const on = o.data.filter((x) => x.enabled);
+  return {
+    total: on.length,
+    online: on.filter((x) => x.runtime_status === 'online' || x.runtime_status === 'degraded').length,
+    silent: m.silent,
+    disabled: o.data.length - on.length,
+  };
+}
+
+// Карточки над таблицей: всего машин, с агентом в сети, не в сети (молчат дольше 10 минут) -
+// по включённым; есть выключенные - мелкая подпись «ещё N выключено».
 function FleetCounters() {
   const { t } = useTranslation();
   const overview = useOverview();
-  const m = overview.data?.machines;
-  if (!m) return null;
+  if (!overview.data) return null;
+  const m = fleetCounts(overview.data);
   return (
     <Row gutter={[16, 16]} style={{ marginBottom: 16 }} data-testid="fleet-counters">
       <Col xs={8}>
         <Card size="small">
           <Statistic title={t('nodes.total')} value={m.total} />
+          {m.disabled > 0 && (
+            <Typography.Text type="secondary" style={{ fontSize: 12 }} data-testid="fleet-disabled-count">
+              {t('nodes.moreDisabled', { count: m.disabled })}
+            </Typography.Text>
+          )}
         </Card>
       </Col>
       <Col xs={8}>
@@ -74,9 +107,10 @@ function FleetCounters() {
   );
 }
 
-const RUNTIME_KEYS = ['status', 'cpu', 'mem', 'disk', 'uptime', 'connections', 'online', 'telemt', 'mtg'] as const;
+// Версии telemt и mtg-multi сюда не входят: они в «Версиях и обновлениях» ниже.
+const RUNTIME_KEYS = ['status', 'cpu', 'mem', 'disk', 'uptime', 'connections', 'online'] as const;
 
-function FleetMachines() {
+function FleetMachines({ showDisabled }: { showDisabled: boolean }) {
   const { t } = useTranslation();
   const now = useNow();
   const relative = useRelativeTime();
@@ -84,15 +118,9 @@ function FleetMachines() {
   const [adding, setAdding] = useState(false);
   const [opened, setOpened] = useState<Machine | null>(null);
   const paging = usePaging(20);
-  const machines = useMachines(paging.pageSize, paging.offset);
-  // Эталон версий - по всему флоту из «Обзора» (до 500 машин), а не по странице.
-  const overview = useOverview();
-  const fleet = overview.data?.data;
-  const versions = useMemo(
-    () => ({ telemt: majorityVersion((fleet ?? []).map((m) => m.telemt_version)), mtg: majorityVersion((fleet ?? []).map((m) => m.mtg_version)) }),
-    [fleet],
-  );
-  const baseCols = useRuntimeColumns([...RUNTIME_KEYS], versions);
+  // Выключенные отфильтровывает мастер (enabled=true), чтобы пагинация и total сходились.
+  const machines = useMachines(paging.pageSize, paging.offset, showDisabled ? undefined : true);
+  const baseCols = useRuntimeColumns([...RUNTIME_KEYS]);
   const usage = useMachineUsage();
   // Статусы пар «релей - своя нода» (/api/v1/pairs) для ячейки «Релей».
   const paths = useRelayPaths();
@@ -106,6 +134,7 @@ function FleetMachines() {
       ),
     [baseCols, usage],
   );
+  // Страница за пределами нового total после смены фильтра поджимается usePaging.
   const { syncTotal } = paging;
   const total = machines.data?.paging.total;
   useEffect(() => syncTotal(total), [syncTotal, total]);
@@ -117,21 +146,19 @@ function FleetMachines() {
         dataIndex: 'code',
         width: 170,
         render: (v: string, m) => (
-          <Space size={8}>
-            <KindTag kind={m.kind} />
-            <Typography.Text strong className="mono">
-              {v}
-            </Typography.Text>
-            {!m.enabled && <Tag>{t('nodes.disabled')}</Tag>}
-            <UsageTag usage={usage.get(m.code)} />
-          </Space>
+          <MachineCodeCell code={v} kind={m.kind} enabled={m.enabled} extra={<UsageTag usage={usage.get(m.code)} />} />
         ),
       },
       ...runtimeCols,
       {
-        title: t('fleet.relay'),
+        title: (
+          <Tooltip title={t('fleet.pathColumnHint')}>
+            <span>{t('fleet.pathColumn')}</span>
+          </Tooltip>
+        ),
+        key: 'path',
         dataIndex: 'relay_code',
-        width: 170,
+        width: 190,
         render: (_v: string | undefined, m) => <RelayPathCell m={m} path={paths.get(m.code)} />,
       },
       {
@@ -205,7 +232,7 @@ function FleetMachines() {
         columns={columns}
         dataSource={machines.data?.data ?? []}
         loading={machines.isPending || (machines.isFetching && machines.isPlaceholderData)}
-        scroll={{ x: 2190 }}
+        scroll={{ x: 1970 }}
         locale={{ emptyText: machines.isSuccess ? t('nodes.fleetEmpty') : <span /> }}
         pagination={paging.pagination(total)}
         rowClassName={(m) => (offUsage(usage.get(m.code)) ? 'row-off' : '')}
@@ -231,6 +258,8 @@ export default function NodesPage() {
   const now = useNow();
   const relative = useRelativeTime();
   const [showAddress, setShowAddress] = useState(false);
+  // Выключенные машины по умолчанию скрыты из таблиц машин и версий.
+  const [showDisabled, setShowDisabled] = useState(false);
 
   const columns = useMemo<ColumnsType<ClusterNode>>(
     () => [
@@ -287,13 +316,21 @@ export default function NodesPage() {
     <>
       <div className="page-header">
         <h1>{t('menu.nodes')}</h1>
-        <Button icon={<ReloadOutlined />} onClick={() => void refreshAll()} loading={fetching > 0}>
-          {t('common.refresh')}
-        </Button>
+        <Space wrap>
+          <Tooltip title={t('nodes.showDisabledHint')}>
+            <label className="show-disabled">
+              <Switch size="small" checked={showDisabled} onChange={setShowDisabled} data-testid="show-disabled" />
+              <span>{t('nodes.showDisabled')}</span>
+            </label>
+          </Tooltip>
+          <Button icon={<ReloadOutlined />} onClick={() => void refreshAll()} loading={fetching > 0}>
+            {t('common.refresh')}
+          </Button>
+        </Space>
       </div>
       <FleetCounters />
-      <FleetMachines />
-      <StackCard />
+      <FleetMachines showDisabled={showDisabled} />
+      <StackCard showDisabled={showDisabled} />
       <Card
         title={t('nodes.clusterTitle')}
         extra={<Typography.Text type="secondary">{t('nodes.clusterHint')}</Typography.Text>}

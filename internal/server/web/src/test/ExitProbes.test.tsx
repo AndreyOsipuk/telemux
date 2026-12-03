@@ -2,12 +2,13 @@
 // сводка entry_checks у релея в таблице машин и события path_*/telegram_* в ленте.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 
 import type { ExitProbeResult, Pair } from '@/api/types';
 import ru from '@/i18n/ru.json';
 import { ProbesTab, probesSummary, sortProbes } from '@/components/ExitProbes';
 import MachineDrawer from '@/components/MachineDrawer';
-import { RelayPathCell, relayPaths } from '@/components/RelayPath';
+import { RelayPathCell, entryChecksTotals, relayPaths } from '@/components/RelayPath';
 import { EventKindTag, filterEvents } from '@/pages/events/EventsPage';
 import { NOW_ISO, machine, pairMachine, runtimeMachine } from './fleet-fixtures';
 import { mockFetch, renderWithProviders } from './test-utils';
@@ -134,26 +135,72 @@ describe('entry_checks у релея', () => {
     expect(relayPaths(pairs).get('pr2')?.entryChecks).toHaveLength(3);
   });
 
-  it('ok/total, провалы красным со списком, устаревшее - серым', () => {
+  const summary = (ok: number, total: number) =>
+    ru.fleet.entriesSummary.replace('{{ok}}', String(ok)).replace('{{total}}', String(total));
+  const relay = (checks: Pair['entry_checks']) =>
+    relayPaths([{ ...pairs[0], entry_checks: checks }]).get('pr2');
+
+  it('одна плашка «входы ok/total» вместо плашки на каждую ноду; провал - красным', () => {
     renderWithProviders(<RelayPathCell m={machine('pr2', { kind: 'relay' })} path={relayPaths(pairs).get('pr2')} />);
 
-    const ok = screen.getByText(label('ps2', 3, 3));
-    expect(ok.closest('.ant-tag')).toHaveClass('ant-tag-success');
+    const tags = screen.getAllByTestId('entry-checks');
+    expect(tags).toHaveLength(1);
+    expect(tags[0]).toHaveTextContent(summary(1, 3));
+    expect(tags[0]).toHaveClass('ant-tag-error');
+    expect(tags[0]).toHaveAttribute('data-failed', '1');
+    // Плашек по нодам в строке больше нет - только в подсказке.
+    expect(screen.queryByText(label('ps2', 3, 3))).not.toBeInTheDocument();
+  });
 
-    const bad = screen.getByText(label('ps7', 1, 3));
-    expect(bad.closest('.ant-tag')).toHaveClass('ant-tag-error');
-    const failed = within(screen.getByTestId('entry-check-ps7')).getByText(
-      ru.fleet.entryFailed.replace('{{names}}', 'pr2-ee, pr2-web'),
+  it('все ноды прошли - зелёная «входы 4/4»', () => {
+    const ok = (exit: string) => ({ exit, ok: 2, total: 2, failed: [], at, stale: false });
+    renderWithProviders(
+      <RelayPathCell
+        m={machine('pr2', { kind: 'relay', relay_via: 'ps5' })}
+        path={relay([ok('ps5'), ok('ps6'), ok('ps7'), ok('ps8')])}
+      />,
     );
-    expect(failed.closest('.ant-typography')).toHaveClass('ant-typography-danger');
+    const tag = screen.getByTestId('entry-checks');
+    expect(tag).toHaveTextContent(summary(4, 4));
+    expect(tag).toHaveClass('ant-tag-success');
+    expect(screen.getByTestId('relay-via')).toHaveTextContent(ru.fleet.viaBridge.replace('{{code}}', 'ps5'));
+  });
 
-    const stale = screen.getByText(label('ps9', 0, 2));
-    expect(stale.closest('.ant-tag')).not.toHaveClass('ant-tag-error');
-    expect(stale.closest('.ant-tag')).not.toHaveClass('ant-tag-success');
-    const staleFailed = within(screen.getByTestId('entry-check-ps9')).getByText(
-      ru.fleet.entryFailed.replace('{{names}}', 'pr2-s4-ee'),
+  it('провалов нет, но отчёт ноды устарел - серым', () => {
+    renderWithProviders(
+      <RelayPathCell
+        m={machine('pr2', { kind: 'relay' })}
+        path={relay([
+          { exit: 'ps2', ok: 2, total: 2, failed: [], at, stale: false },
+          { exit: 'ps9', ok: 2, total: 2, failed: [], at, stale: true },
+        ])}
+      />,
     );
-    expect(staleFailed.closest('.ant-typography')).toHaveClass('ant-typography-secondary');
+    const tag = screen.getByTestId('entry-checks');
+    expect(tag).toHaveTextContent(summary(1, 2));
+    expect(tag).not.toHaveClass('ant-tag-error');
+    expect(tag).not.toHaveClass('ant-tag-success');
+  });
+
+  it('подсказка: по нодам ok/total, непрошедшие пробы и устаревший отчёт', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<RelayPathCell m={machine('pr2', { kind: 'relay' })} path={relayPaths(pairs).get('pr2')} />);
+    await user.hover(screen.getByTestId('entry-checks'));
+
+    const tip = await screen.findByTestId('entry-checks-tip');
+    expect(within(tip).getByText(label('ps2', 3, 3))).toBeInTheDocument();
+    expect(within(tip).getByTestId('entry-check-ps2')).toHaveAttribute('data-state', 'ok');
+    const bad = within(tip).getByTestId('entry-check-ps7');
+    expect(bad).toHaveAttribute('data-state', 'failed');
+    expect(bad).toHaveTextContent(ru.fleet.entryFailed.replace('{{names}}', 'pr2-ee, pr2-web'));
+    const stale = within(tip).getByTestId('entry-check-ps9');
+    expect(stale).toHaveAttribute('data-state', 'stale');
+    expect(stale).toHaveTextContent(ru.fleet.entryStale.replace('{{exit}}', 'ps9'));
+  });
+
+  it('entryChecksTotals считает ноды, а не пробы', () => {
+    expect(entryChecksTotals(pairs[0].entry_checks ?? [])).toEqual({ ok: 1, failed: 1, stale: 1, total: 3 });
+    expect(entryChecksTotals([])).toEqual({ ok: 0, failed: 0, stale: 0, total: 0 });
   });
 
   it('без entry_checks у релея в порядке - прочерк', () => {

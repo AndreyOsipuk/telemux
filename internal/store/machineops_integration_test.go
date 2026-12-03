@@ -68,7 +68,7 @@ func TestIntegration_MachineOps_Metrics(t *testing.T) {
 	ctx := context.Background()
 	rep := RuntimeReport{Target: "ps1", AgentVersion: "v1",
 		Host: &RuntimeHost{CPUPct: 12.5, MemPct: 40, DiskPct: 55, Load1: 0.5, NetRxMbps: 10.2, NetTxMbps: 3},
-		Telemt: &RuntimeTelemt{APIOK: true, Users: []RuntimeUser{
+		Telemt: &RuntimeTelemt{APIOK: true, ConnectionsTotal: 5, Users: []RuntimeUser{
 			{Key: "a_1", Connections: 3}, {Key: "b_2", Connections: 2}, {Key: "c_3", Connections: 0}}}}
 	if err := st.RecordRuntime(ctx, rep); err != nil {
 		t.Fatal(err)

@@ -1473,7 +1473,7 @@ components:
           description: Нагрузка машины из последнего runtime-отчёта; null - отчёта нет
         telemt_api_ok: { type: boolean, nullable: true, description: "API telemt ответил в последнем отчёте; null - telemt нет или отчёта не было" }
         mtg_api_ok: { type: boolean, nullable: true, description: "API mtg ответил в последнем отчёте; null - mtg нет или отчёта не было" }
-        connections: { type: integer, minimum: 0, description: "Подключений по строкам /api/v1/connections этой машины" }
+        connections: { type: integer, minimum: 0, description: "Подключений на машине - как на «Серверах» и в сводке подключений: по каждому продукту connections_total снимка, если его API ответил, иначе сумма строк /api/v1/connections; сумма по продуктам" }
         users_online: { type: integer, minimum: 0, description: "Пользователей с подключениями на этой машине" }
         runtime_status:
           type: string
@@ -2026,11 +2026,22 @@ components:
         сам telemux (ADR 0006). Меняется только `PUT /api/v1/servers/{no}/config-source`.
     ServerRenderSummary:
       type: object
-      required: [rows, equal, errors, rendered_at]
+      description: |
+        Сводка последнего сравнения. Строки с ошибкой `not_assigned` (ресурс не назначен
+        машине, конфиг кладёт бот) расхождением не считаются: они в `not_assigned` и не
+        входят в `equal`/`errors`. Релей без назначенного ресурса не сравнивается вовсе.
+      required: [rows, not_assigned, equal, errors, status, rendered_at]
       properties:
         rows: { type: integer, description: "Ресурсов машин в сравнении" }
-        equal: { type: boolean, description: "Все собраны и совпали с текущими (и есть хоть один)" }
-        errors: { type: integer, description: "Не собрались или не назначены" }
+        not_assigned: { type: integer, description: "Из них не назначены машине (не в счёт)" }
+        equal: { type: boolean, description: "Все назначенные собраны и совпали с текущими (и есть хоть один)" }
+        errors: { type: integer, description: "Назначенные, которые не собрались" }
+        status:
+          type: string
+          enum: [equal, differs, unmanaged]
+          description: |
+            `equal` - все назначенные совпали; `differs` - есть назначенный ресурс, который
+            не совпал или не собрался; `unmanaged` - назначенных нет, конфиги telemux не ведёт.
         rendered_at: { type: string, format: date-time, nullable: true, description: "null - сравнения ещё не было" }
     ServerRenderItem:
       type: object

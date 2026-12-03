@@ -16,7 +16,7 @@ export const qk = {
   nodes: ['nodes'] as const,
   users: (limit: number, offset: number) => ['users', limit, offset] as const,
   usersAll: ['users'] as const,
-  machines: (limit: number, offset: number) => ['machines', limit, offset] as const,
+  machines: (limit: number, offset: number, enabled?: boolean) => ['machines', limit, offset, enabled ?? 'all'] as const,
   pairs: (limit: number, offset: number) => ['pairs', limit, offset] as const,
   // Под префиксом pairs: инвалидация пар обновляет и список релеев.
   relays: ['pairs', 'relays'] as const,
@@ -78,10 +78,10 @@ export const useUsers = (limit: number, offset: number) =>
     queryFn: () => api.users(limit, offset),
     placeholderData: keepPreviousData,
   });
-export const useMachines = (limit: number, offset: number) =>
+export const useMachines = (limit: number, offset: number, enabled?: boolean) =>
   useQuery({
-    queryKey: qk.machines(limit, offset),
-    queryFn: () => api.machines(limit, offset),
+    queryKey: qk.machines(limit, offset, enabled),
+    queryFn: () => api.machines(limit, offset, enabled),
     placeholderData: keepPreviousData,
     refetchInterval: FLEET_REFRESH_MS,
   });

@@ -1138,7 +1138,7 @@ export interface components {
             telemt_api_ok: boolean | null;
             /** @description API mtg ответил в последнем отчёте; null - mtg нет или отчёта не было */
             mtg_api_ok: boolean | null;
-            /** @description Подключений по строкам /api/v1/connections этой машины */
+            /** @description Подключений на машине - как на «Серверах» и в сводке подключений: по каждому продукту connections_total снимка, если его API ответил, иначе сумма строк /api/v1/connections; сумма по продуктам */
             connections: number;
             /** @description Пользователей с подключениями на этой машине */
             users_online: number;
@@ -1694,13 +1694,26 @@ export interface components {
          * @enum {string}
          */
         ConfigSource: "bot" | "telemux";
+        /**
+         * @description Сводка последнего сравнения. Строки с ошибкой `not_assigned` (ресурс не назначен
+         *     машине, конфиг кладёт бот) расхождением не считаются: они в `not_assigned` и не
+         *     входят в `equal`/`errors`. Релей без назначенного ресурса не сравнивается вовсе.
+         */
         ServerRenderSummary: {
             /** @description Ресурсов машин в сравнении */
             rows: number;
-            /** @description Все собраны и совпали с текущими (и есть хоть один) */
+            /** @description Из них не назначены машине (не в счёт) */
+            not_assigned: number;
+            /** @description Все назначенные собраны и совпали с текущими (и есть хоть один) */
             equal: boolean;
-            /** @description Не собрались или не назначены */
+            /** @description Назначенные, которые не собрались */
             errors: number;
+            /**
+             * @description `equal` - все назначенные совпали; `differs` - есть назначенный ресурс, который
+             *     не совпал или не собрался; `unmanaged` - назначенных нет, конфиги telemux не ведёт.
+             * @enum {string}
+             */
+            status: "equal" | "differs" | "unmanaged";
             /**
              * Format: date-time
              * @description null - сравнения ещё не было

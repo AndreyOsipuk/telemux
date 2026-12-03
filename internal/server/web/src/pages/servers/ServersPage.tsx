@@ -1,6 +1,7 @@
 // «Серверы» (ADR 0005): что видит клиент - «Сервер N», движок, релей и машина за
 // рубежом, точки входа, живые цифры по машинам сервера. Аналог «Входов» 3x-ui.
-// Описание пока справочное: бот берёт серверы из своей базы до переключения.
+// Описание пока справочное: бот берёт серверы из своей базы до переключения
+// (SERVERS_FROM_BOT) - новый сервер заводится в боте, кнопка «Добавить» выключена.
 
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
@@ -19,7 +20,7 @@ import { secondsSince, useNow, useRelativeTime } from '@/hooks/useRelativeTime';
 import ServerForm, { PROTOCOL_COLOR } from './ServerForm';
 import { productName } from '@/utils/format';
 import './ServersPage.css';
-import { ENGINES, STATES, liveStatus, worstStatus } from './serverModel';
+import { ENGINES, SERVERS_FROM_BOT, STATES, liveStatus, worstStatus } from './serverModel';
 
 const ENGINE_COLOR: Record<ServerEngine, string> = { telemt: 'blue', mtg: 'purple' };
 const STATE_COLOR: Record<ServerState, string> = {
@@ -156,20 +157,38 @@ function LiveCell({ s, now }: { s: Server; now: number }) {
   );
 }
 
-// Кто публикует конфиги и сошлась ли сборка telemux с текущими (ADR 0006).
-function ConfigCell({ s }: { s: Server }) {
+// Кто публикует конфиги и сошлась ли сборка telemux с текущими (ADR 0006). Ресурс,
+// не назначенный машине (конфиг кладёт бот, релей только пересылает), расхождением
+// не считается: статус считает бэкенд (render.status).
+export function ConfigCell({ s }: { s: Server }) {
   const { t } = useTranslation();
   const src = s.config_source ?? 'bot';
   const r = s.render;
   let status: ReactNode = null;
   if (r && r.rendered_at) {
-    status = r.equal ? (
-      <Tag color="success">{t('render.equalShort')}</Tag>
-    ) : (
-      <Tooltip title={t('render.summaryHint', { rows: r.rows, errors: r.errors })}>
-        <Tag color="warning">{t('render.differsShort')}</Tag>
-      </Tooltip>
-    );
+    if (r.status === 'equal') {
+      status = (
+        <Tag color="success" data-render-status="equal">
+          {t('render.equalShort')}
+        </Tag>
+      );
+    } else if (r.status === 'differs') {
+      status = (
+        <Tooltip title={t('servers.configDiffersHint', { rows: r.rows - r.not_assigned, errors: r.errors })}>
+          <Tag color="warning" data-render-status="differs">
+            {t('render.differsShort')}
+          </Tag>
+        </Tooltip>
+      );
+    } else {
+      status = (
+        <Tooltip title={t('servers.configUnmanagedHint')}>
+          <Tag color="default" data-render-status="unmanaged">
+            {t('servers.configUnmanaged')}
+          </Tag>
+        </Tooltip>
+      );
+    }
   }
   return (
     <Space size={4} wrap data-testid={`config-${s.no}`}>
@@ -181,7 +200,9 @@ function ConfigCell({ s }: { s: Server }) {
 
 type FormState = { mode: 'create' } | { mode: 'edit'; server: Server } | null;
 
-export default function ServersPage() {
+// fromBot - бот ещё берёт серверы из своей базы: баннер «справочное» и новый сервер
+// заводится в боте (кнопка «Добавить» выключена с подсказкой).
+export default function ServersPage({ fromBot = SERVERS_FROM_BOT }: { fromBot?: boolean }) {
   const { t } = useTranslation();
   const { message } = App.useApp();
   const isMaster = useIsMaster();
@@ -297,14 +318,19 @@ export default function ServersPage() {
           <Button icon={<ReloadOutlined />} onClick={() => servers.refetch()} loading={servers.isFetching}>
             {t('common.refresh')}
           </Button>
-          <Tooltip title={writeHint}>
-            <Button type="primary" icon={<PlusOutlined />} disabled={!isMaster} onClick={() => setFormState({ mode: 'create' })}>
+          <Tooltip title={fromBot ? t('servers.addInBot') : writeHint}>
+            <Button
+              type="primary"
+              icon={<PlusOutlined />}
+              disabled={fromBot || !isMaster}
+              onClick={() => setFormState({ mode: 'create' })}
+            >
               {t('servers.add')}
             </Button>
           </Tooltip>
         </Space>
       </div>
-      <Alert type="info" showIcon style={{ marginBottom: 16 }} title={t('servers.referenceOnly')} />
+      {fromBot && <Alert type="info" showIcon style={{ marginBottom: 16 }} title={t('servers.referenceOnly')} />}
       {servers.isError && <ErrorAlert error={servers.error} onRetry={() => servers.refetch()} />}
       <Card>
         <Space wrap style={{ marginBottom: 16 }}>

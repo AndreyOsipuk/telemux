@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/AndreyOsipuk/telemux/internal/servercfg"
@@ -28,12 +29,59 @@ var (
 	ErrBadConfigSource = errors.New("источник конфигов - bot или telemux")
 )
 
+// Статус сводки сравнения сервера (RenderSummary.Status).
+const (
+	RenderStatusEqual     = "equal"     // все назначенные ресурсы собраны и совпали
+	RenderStatusDiffers   = "differs"   // есть назначенный ресурс, который не совпал или не собрался
+	RenderStatusUnmanaged = "unmanaged" // назначенных ресурсов нет: конфиги telemux не ведёт
+)
+
 // RenderSummary - сводка последнего сравнения сервера для списка серверов.
+// Строки с ошибкой not_assigned (ресурс не назначен машине, конфиг кладёт бот)
+// расхождением не считаются: они нейтральные и в equal/errors не входят.
 type RenderSummary struct {
-	Rows       int        `json:"rows"`        // ресурсов машин в сравнении
-	Equal      bool       `json:"equal"`       // все собраны и совпали (и есть хоть один)
-	Errors     int        `json:"errors"`      // не собрались или не назначены
-	RenderedAt *time.Time `json:"rendered_at"` // когда сравнивали; null - ещё не было
+	Rows        int        `json:"rows"`         // ресурсов машин в сравнении
+	NotAssigned int        `json:"not_assigned"` // из них не назначены машине (не в счёт)
+	Equal       bool       `json:"equal"`        // все назначенные собраны и совпали (и есть хоть один)
+	Errors      int        `json:"errors"`       // назначенные, которые не собрались
+	Status      string     `json:"status"`       // equal | differs | unmanaged
+	RenderedAt  *time.Time `json:"rendered_at"`  // когда сравнивали; null - ещё не было
+}
+
+// NewRenderSummary - сводка по счётчикам строк сравнения: total - всего, notAssigned -
+// с ошибкой not_assigned, ok - собраны без ошибки и совпали, errs - с ошибкой
+// (включая not_assigned).
+func NewRenderSummary(total, notAssigned, ok, errs int, at *time.Time) RenderSummary {
+	assigned := total - notAssigned
+	sum := RenderSummary{Rows: total, NotAssigned: notAssigned, Errors: errs - notAssigned, RenderedAt: at}
+	switch {
+	case assigned <= 0:
+		sum.Status = RenderStatusUnmanaged
+	case ok == assigned:
+		sum.Equal, sum.Status = true, RenderStatusEqual
+	default:
+		sum.Status = RenderStatusDiffers
+	}
+	return sum
+}
+
+// renderErrNotAssigned - префикс ошибки строки server_render «ресурс не назначен
+// машине» (render.CodeNotAssigned; пакет render зависит от store, поэтому строкой).
+const renderErrNotAssigned = "not_assigned"
+
+// DropUnassignedRelay убирает из плана сборки ресурсы релея, которые ему не
+// назначены (assigned=false): релей только пересылает трафик на машину за рубежом,
+// его конфиг telemux не ведёт - сравнивать и публиковать нечего. Ресурсы машины за
+// рубежом остаются всегда (не назначенный виден в diff как not_assigned).
+func DropUnassignedRelay(jobs []RenderJob, assigned func(target, resource string) bool) []RenderJob {
+	out := jobs[:0:0]
+	for _, j := range jobs {
+		if j.Kind == "relay" && !assigned(j.Target, j.Resource) {
+			continue
+		}
+		out = append(out, j)
+	}
+	return out
 }
 
 // RenderRow - результат сборки ресурса одной машины сервера.
@@ -326,7 +374,12 @@ func (s *Store) SetConfigSource(ctx context.Context, no int, source string, forc
 		if source == ConfigSourceTelemux && !force {
 			// Сверяем именно текущий набор (машина, ресурс). После правки карточки
 			// в server_render может ещё лежать успешное сравнение старого процесса.
-			jobs := srv.RenderJobs()
+			// Релей без назначенного ресурса цикл сборки не сравнивает (DropUnassignedRelay) -
+			// и здесь его строки не ждём, иначе переключение было бы невозможно.
+			jobs, err := assignedJobs(ctx, tx, srv)
+			if err != nil {
+				return fmt.Errorf("сервер %d: %w", no, err)
+			}
 			if len(jobs) == 0 {
 				return fmt.Errorf("%w: у сервера %d нет машин для сборки", ErrRenderMismatch, no)
 			}
@@ -388,26 +441,49 @@ func fillRenderSummary(ctx context.Context, q querier, list []Server) error {
 	for i := range list {
 		nos[i] = int16(list[i].No)
 		idx[list[i].No] = i
-		list[i].Render = &RenderSummary{}
+		empty := NewRenderSummary(0, 0, 0, 0, nil)
+		list[i].Render = &empty
 	}
 	rows, err := q.Query(ctx,
-		`SELECT server_no, count(*), count(*) FILTER (WHERE equal AND error = ''), count(*) FILTER (WHERE error <> ''),
+		`SELECT server_no, count(*), count(*) FILTER (WHERE error LIKE $2 || ':%'),
+		        count(*) FILTER (WHERE equal AND error = ''), count(*) FILTER (WHERE error <> ''),
 		        max(rendered_at)
-		   FROM server_render WHERE server_no = ANY($1) GROUP BY server_no`, nos)
+		   FROM server_render WHERE server_no = ANY($1) GROUP BY server_no`, nos, renderErrNotAssigned)
 	if err != nil {
 		return fmt.Errorf("сводка сборки: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var no int16
-		var total, ok, errs int
+		var total, notAssigned, ok, errs int
 		var at *time.Time
-		if err := rows.Scan(&no, &total, &ok, &errs, &at); err != nil {
+		if err := rows.Scan(&no, &total, &notAssigned, &ok, &errs, &at); err != nil {
 			return fmt.Errorf("сводка сборки: %w", err)
 		}
 		if i, found := idx[int(no)]; found {
-			list[i].Render = &RenderSummary{Rows: total, Equal: total > 0 && ok == total, Errors: errs, RenderedAt: at}
+			sum := NewRenderSummary(total, notAssigned, ok, errs, at)
+			list[i].Render = &sum
 		}
 	}
 	return rows.Err()
+}
+
+// assignedJobs - план сборки сервера без не назначенных ресурсов релея (как в цикле
+// сборки). Ресурсы релея читаются одним запросом; машины нет - задача остаётся.
+func assignedJobs(ctx context.Context, tx pgx.Tx, srv Server) ([]RenderJob, error) {
+	jobs := srv.RenderJobs()
+	if srv.RelayCode == nil || len(jobs) == 0 {
+		return jobs, nil
+	}
+	var resources []string
+	err := tx.QueryRow(ctx, `SELECT resources FROM targets WHERE code = $1`, *srv.RelayCode).Scan(&resources)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return jobs, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("ресурсы релея %s: %w", *srv.RelayCode, err)
+	}
+	return DropUnassignedRelay(jobs, func(_, resource string) bool {
+		return slices.Contains(resources, resource)
+	}), nil
 }

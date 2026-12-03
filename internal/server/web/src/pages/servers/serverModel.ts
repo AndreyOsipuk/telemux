@@ -17,6 +17,11 @@ export const ENGINES: ServerEngine[] = ['telemt', 'mtg'];
 export const STATES: ServerState[] = ['active', 'maintenance', 'test', 'disabled'];
 export const PROTOCOLS: EndpointProtocol[] = ['ee', 'dd', 'web'];
 
+// Бот пока берёт серверы из своей базы (до переключения на telemux): описание в
+// панели справочное, а заведённый здесь новый сервер бот не увидит - его сначала
+// заводят в боте. Правка и удаление существующих - как раньше.
+export const SERVERS_FROM_BOT = true;
+
 export const DEFAULT_PORT = 443;
 export const DEFAULT_SORT = 100;
 

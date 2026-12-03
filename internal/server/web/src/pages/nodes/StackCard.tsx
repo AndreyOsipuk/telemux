@@ -1,10 +1,12 @@
 // «Версии и обновления» (ADR 0008): последние релизы telemt и mtg-multi на GitHub и
 // версии на каждой машине. Обновление - по кнопке: мастер скачивает релиз и публикует
 // машине ресурс stack, агент меняет бинарь и сам откатывает, если сервис не поднялся.
-// Своя сборка (суффикс после X.Y.Z, например 1.15.0-webalias) обновляется только с
-// подтверждением (force): её правки пропадут. Пока обновление идёт - опрос раз в 5 с,
+// Своя сборка (суффикс после X.Y.Z, например 1.15.0-webalias) кнопки обновления не
+// имеет вовсе: релиз из GitHub затёр бы доработки (webalias), поэтому вместо кнопки -
+// плашка «своя сборка» с подсказкой. Пока обновление идёт - опрос раз в 5 с,
 // и второе обновление на той же машине (любого продукта) не запускается: мастер ответит
 // 409 update_in_progress, поэтому кнопки обоих продуктов машины выключены.
+// Выключенные машины скрыты, пока на странице не включён «показать выключенные».
 
 import { useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -17,12 +19,14 @@ import { ApiError } from '@/api/http';
 import { useCheckStack, useIsMaster, useStack, useUpdateMachineProduct } from '@/api/queries';
 import type { Product, StackMachine, StackProduct, StackProductState } from '@/api/types';
 import ErrorAlert from '@/components/ErrorAlert';
-import { KindTag } from '@/components/FleetTags';
 import { usePaging } from '@/hooks/usePaging';
 import { secondsSince, useNow, useRelativeTime } from '@/hooks/useRelativeTime';
 import { formatDate, formatDateTime, productName } from '@/utils/format';
+import MachineCodeCell from './MachineCodeCell';
 
-// Коды 409, которые снимаются подтверждением с force.
+// Коды 409, которые снимаются подтверждением с force. custom_build - на случай, если
+// машина стала своей сборкой после загрузки страницы: подтверждение прямо говорит,
+// что доработки пропадут.
 const FORCEABLE = new Set(['custom_build', 'not_newer']);
 
 export type VersionView = 'none' | 'unknown' | 'pending' | 'failed' | 'available' | 'custom' | 'current';
@@ -79,24 +83,14 @@ function ProductCell({ m, product }: { m: StackMachine; product: Product }) {
       },
     );
 
-  // Своя сборка - сразу с предупреждением и force; обычное обновление - простое подтверждение.
   const ask = () =>
-    s.custom_build
-      ? modal.confirm({
-          title: t('stack.customTitle', { code: m.code, product: productName(product) }),
-          content: t('stack.customText', { current: s.current, latest: s.latest }),
-          okText: t('stack.forceOk'),
-          okButtonProps: { danger: true },
-          cancelText: t('common.cancel'),
-          onOk: () => run(true),
-        })
-      : modal.confirm({
-          title: t('stack.confirmTitle', { code: m.code, product: productName(product), to: s.latest }),
-          content: t('stack.confirmText'),
-          okText: t('stack.update'),
-          cancelText: t('common.cancel'),
-          onOk: () => run(false),
-        });
+    modal.confirm({
+      title: t('stack.confirmTitle', { code: m.code, product: productName(product), to: s.latest }),
+      content: t('stack.confirmText'),
+      okText: t('stack.update'),
+      cancelText: t('common.cancel'),
+      onOk: () => run(false),
+    });
 
   const busy = machineBusy(m);
   const canUpdate = isMaster && m.enabled && !!s.latest && !busy;
@@ -107,14 +101,24 @@ function ProductCell({ m, product }: { m: StackMachine; product: Product }) {
       : busy
         ? t('stack.busy')
         : undefined;
-  const showButton = view === 'available' || view === 'failed' || (view === 'custom' && !!s.latest);
+  // У своей сборки кнопки нет ни при каком виде: обновление из GitHub затрёт доработки.
+  const showButton = !s.custom_build && (view === 'available' || view === 'failed');
 
   return (
     <Space size={6} wrap data-testid={`stack-${m.code}-${product}`} data-view={view}>
       {s.current ? <span className="mono">{s.current}</span> : <Typography.Text type="secondary">{t('stack.unknown')}</Typography.Text>}
       {s.custom_build && (
-        <Tooltip title={t('stack.customHint')}>
-          <Tag>{t('stack.custom')}</Tag>
+        <Tooltip
+          title={
+            <>
+              <div>{t('stack.customHint')}</div>
+              {s.latest && <div>{t('stack.customLatest', { latest: s.latest })}</div>}
+            </>
+          }
+        >
+          <Tag color="purple" data-testid="custom-build">
+            {t('stack.custom')}
+          </Tag>
         </Tooltip>
       )}
       {view === 'pending' && (
@@ -127,7 +131,7 @@ function ProductCell({ m, product }: { m: StackMachine; product: Product }) {
           <Tag color="error">{t('stack.failed', { to: s.update?.to })}</Tag>
         </Tooltip>
       )}
-      {view === 'available' && <Tag color="warning">{t('stack.available', { latest: s.latest })}</Tag>}
+      {view === 'available' && !s.custom_build && <Tag color="warning">{t('stack.available', { latest: s.latest })}</Tag>}
       {showButton && (
         <Tooltip title={hint}>
           <Button
@@ -138,7 +142,7 @@ function ProductCell({ m, product }: { m: StackMachine; product: Product }) {
             onClick={ask}
             aria-label={t('stack.updateAria', { code: m.code, product: productName(product) })}
           >
-            {view === 'custom' ? t('stack.updateAnyway') : t('stack.update')}
+            {t('stack.update')}
           </Button>
         </Tooltip>
       )}
@@ -179,7 +183,7 @@ function ProductRelease({ p }: { p: StackProduct }) {
   );
 }
 
-export default function StackCard() {
+export default function StackCard({ showDisabled = true }: { showDisabled?: boolean }) {
   const { t } = useTranslation();
   const { message } = App.useApp();
   const isMaster = useIsMaster();
@@ -191,6 +195,12 @@ export default function StackCard() {
   useEffect(() => syncTotal(total), [syncTotal, total]);
   // Старый мастер без ручки обновлений (404) - подсказка вместо ошибки.
   const unsupported = stack.error instanceof ApiError && stack.error.status === 404;
+  // Фильтра по enabled у /api/v1/stack нет - выключенные убираются из страницы на месте
+  // (флот небольшой, страница в 20 машин его покрывает).
+  const rows = useMemo(
+    () => (showDisabled ? (stack.data?.data ?? []) : (stack.data?.data ?? []).filter((m) => m.enabled)),
+    [stack.data, showDisabled],
+  );
 
   const columns = useMemo<ColumnsType<StackMachine>>(
     () => [
@@ -198,15 +208,7 @@ export default function StackCard() {
         title: t('nodes.code'),
         dataIndex: 'code',
         width: 150,
-        render: (v: string, m) => (
-          <Space size={6}>
-            <KindTag kind={m.kind} />
-            <Typography.Text strong className="mono">
-              {v}
-            </Typography.Text>
-            {!m.enabled && <Tag>{t('nodes.disabled')}</Tag>}
-          </Space>
-        ),
+        render: (v: string, m) => <MachineCodeCell code={v} kind={m.kind} enabled={m.enabled} />,
       },
       { title: 'telemt', key: 'telemt', render: (_v, m) => <ProductCell m={m} product="telemt" /> },
       { title: 'mtg-multi', key: 'mtg', render: (_v, m) => <ProductCell m={m} product="mtg" /> },
@@ -255,7 +257,7 @@ export default function StackCard() {
         rowKey="code"
         size="small"
         columns={columns}
-        dataSource={stack.data?.data ?? []}
+        dataSource={rows}
         loading={stack.isPending}
         scroll={{ x: 760 }}
         locale={{ emptyText: stack.isSuccess ? t('stack.empty') : <span /> }}
