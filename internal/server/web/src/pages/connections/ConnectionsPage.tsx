@@ -87,7 +87,7 @@ function Summary() {
         key: 'telemt',
         width: 220,
         render: (_v, m) => (
-          <IdleCount usage={usage.get(m.machine)}>
+          <IdleCount usage={usage.get(m.machine)} count={m.telemt?.connections_total}>
             <ProductCell s={m.telemt} />
           </IdleCount>
         ),
@@ -97,7 +97,7 @@ function Summary() {
         key: 'mtg',
         width: 220,
         render: (_v, m) => (
-          <IdleCount usage={usage.get(m.machine)}>
+          <IdleCount usage={usage.get(m.machine)} count={m.mtg?.connections_total}>
             <ProductCell s={m.mtg} />
           </IdleCount>
         ),

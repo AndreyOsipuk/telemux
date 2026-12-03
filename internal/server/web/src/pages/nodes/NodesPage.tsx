@@ -129,7 +129,7 @@ function FleetMachines({ showDisabled }: { showDisabled: boolean }) {
     () =>
       baseCols.map((c) =>
         c.key === 'connections' || c.key === 'online'
-          ? { ...c, render: (v: unknown, m: Machine, i: number) => <IdleCount usage={usage.get(m.code)}>{c.render?.(v, m, i) as React.ReactNode}</IdleCount> }
+          ? { ...c, render: (v: unknown, m: Machine, i: number) => <IdleCount usage={usage.get(m.code)} count={c.key === 'connections' ? m.connections : m.users_online}>{c.render?.(v, m, i) as React.ReactNode}</IdleCount> }
           : c,
       ),
     [baseCols, usage],

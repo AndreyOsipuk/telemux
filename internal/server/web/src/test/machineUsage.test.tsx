@@ -128,3 +128,36 @@ describe('ConnectionsPage: mtg-нода за релеем', () => {
     expect(within(row).queryByTestId('idle-count')).toBeNull();
   });
 });
+
+describe('ConnectionsPage: настройка сервера устарела (local-mtg), а клиенты на ноде есть', () => {
+  it('реальные подключения показываются, ноль - серым прочерком', async () => {
+    const sum = (m: string, n: number) => ({ machine: m, product: 'mtg' as const, connections_total: n, users_online: n, seen_at: NOW_ISO(), stale: false, api_ok: true });
+    mockFetch((url) => {
+      const p = urlPath(url);
+      if (p === '/api/v1/connections/summary') return { body: pageOf([sum('ps8', 9), sum('ps7', 0)], url) };
+      if (p === '/api/v1/connections') return { body: pageOf([], url) };
+      if (p === '/api/v1/servers')
+        return {
+          body: pageOf(
+            [
+              server(8, { engine: 'mtg', relay_code: 'aeza2', node_code: 'ps8', relay_only: true, settings: { RELAY_MODE: 'local-mtg' }, endpoints: [endpoint('ee')] }),
+              server(7, { engine: 'mtg', relay_code: 'aeza2', node_code: 'ps7', relay_only: true, settings: { RELAY_MODE: 'local-mtg' }, endpoints: [endpoint('ee')] }),
+            ],
+            url,
+          ),
+        };
+      return undefined;
+    });
+    renderWithProviders(<ConnectionsPage />);
+    const summary = screen.getByTestId('connections-summary');
+    const row = async (code: string) => {
+      await within(summary).findAllByText(code);
+      return summary.querySelector<HTMLElement>(`tr[data-row-key="${code}"]`)!;
+    };
+    const ps8 = await row('ps8');
+    expect(await within(ps8).findByText('9 подкл. · 9 онлайн')).toBeInTheDocument();
+    // Прочерк у ps8 остаётся только в колонке telemt (его там нет), у ps7 - в обеих.
+    expect(within(ps8).getAllByTestId('idle-count')).toHaveLength(1);
+    expect(await within(await row('ps7')).findAllByTestId('idle-count')).toHaveLength(2);
+  });
+});
