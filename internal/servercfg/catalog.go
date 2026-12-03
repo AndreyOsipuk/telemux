@@ -102,6 +102,10 @@ var catalog = []Field{
 	field(mg, "node", "FRONTING", TypeString, "", ApplyRestart, "Fronting", "Fronting",
 		"Куда отдавать чужой трафик: host:port, можно с суффиксом +pp", "Where foreign traffic goes: host:port, optionally +pp"),
 
+	danger(intField(mg, "node", "NATIVE_PROXY_PORT", "", portRange, ApplyRestart, "Порт за HAProxy", "Port behind HAProxy",
+		"mtg слушает 127.0.0.1:порт с PROXY protocol, внешний порт держит локальный HAProxy",
+		"mtg listens on 127.0.0.1:port with PROXY protocol, the public port is held by local HAProxy")),
+
 	// mtg: веб-заглушка.
 	field(mg, "web", "WEB_BIND", TypeHostPort, "", ApplyRestart, "Адрес веб-заглушки", "Web bind", "", ""),
 	field(mg, "web", "WEB_DECOY_DIR", TypeString, "", ApplyRestart, "Каталог веб-заглушки", "Web decoy dir", "", ""),

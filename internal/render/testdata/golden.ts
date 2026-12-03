@@ -94,6 +94,7 @@ async function main() {
         [`${P}_DOMAIN`]: s.tls_domain,
       };
       for (const [k, v] of Object.entries(s.settings)) env[`${P}_${k}`] = v;
+      if (s.extra_tls_domains.length) env[`${P}_EXTRA_TLS_DOMAINS`] = s.extra_tls_domains.join(',');
       const web = (s.endpoints ?? []).find((e) => e.protocol === 'web' && e.enabled !== false);
       if (web) env[`${P}_WEB_DOMAIN`] = web.host;
       if (s.relay || c.machine.kind === 'relay') {

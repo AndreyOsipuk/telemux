@@ -69,8 +69,11 @@ telemux собирает оба конфига из описания серве�
   `tls_domain` и `extra_tls_domains` - `tls_domain`, `extra_tls_domains` и
   `public_tls_domain` бота (его нужно положить в `extra_tls_domains` последним); путь
   `include` - `/etc/telemt/users.toml` (как у бота при `config_path` по умолчанию). Для mtg
-  ключи `settings` - те же `MTG_<CODE>_*`, `DOMAIN` - `tls_domain`, `WEB_DOMAIN` - первая
-  включённая точка входа `web`, релей есть - если задан `relay_code`.
+  ключи `settings` - те же `MTG_<CODE>_*`, `DOMAIN` - `tls_domain`, `EXTRA_TLS_DOMAINS` -
+  `extra_tls_domains` (строки `<имя>~sniN`; у релея с `RELAY_TLS_DOMAIN` - после домена ноды),
+  `WEB_DOMAIN` - первая включённая точка входа `web`, релей есть - если задан `relay_code`.
+  `NATIVE_PROXY_PORT` - mtg ноды слушает `127.0.0.1:<порт>` с `proxy-protocol-listener`
+  (внешний порт держит локальный HAProxy); у релея и при `BACKEND=xui` не действует.
 - Отличия от бота: значения `listen_backlog`, `max_connections`, `client_mss` и др., которые
   у бота зашиты в код, берутся из настроек (по умолчанию те же); пользователь с ключом или
   секретом не по формату в `[secrets]` не попадает (у бота сломал бы TOML); пользователь

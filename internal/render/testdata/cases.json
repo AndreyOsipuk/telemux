@@ -61,6 +61,17 @@
      "server": {"no": 10, "tls_domain": "static-f.example.com", "extra_tls_domains": [],
                 "settings": {"RELAY_MODE": "local-mtg", "RELAY_TLS_DOMAIN": "static-f.example.com"},
                 "relay": true},
-     "machine": {"code": "pr10", "kind": "relay", "address": "198.51.100.20"}}
+     "machine": {"code": "pr10", "kind": "relay", "address": "198.51.100.20"}},
+    {"name": "mtg_node_native_proxy_extra", "engine": "mtg",
+     "server": {"no": 11, "tls_domain": "static-g.example.com",
+                "extra_tls_domains": ["direct.example.net", "static-g.example.com", "relay.example.net"],
+                "settings": {"NATIVE_PROXY_PORT": "15443", "FRONTING": "127.0.0.1:18445"}},
+     "machine": {"code": "ps11", "kind": "exit", "address": "192.0.2.21"}},
+    {"name": "mtg_relay_tls_node_extra", "engine": "mtg",
+     "server": {"no": 12, "tls_domain": "static-h.example.com",
+                "extra_tls_domains": ["direct.example.net", "static-h.example.com"],
+                "settings": {"RELAY_MODE": "local-mtg", "RELAY_TLS_DOMAIN": "relay.example.org", "NATIVE_PROXY_PORT": "15443"},
+                "relay": true},
+     "machine": {"code": "pr12", "kind": "relay", "address": "198.51.100.22"}}
   ]
 }
