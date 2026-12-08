@@ -142,7 +142,8 @@ type Server struct {
 
 	stackSt stackState // частота проверки релизов по кнопке
 
-	joinBinary func() (string, error) // бинарь для новых машин (подменяется в тестах)
+	clusterHTTP *http.Client           // запросы к мастеру (heartbeat), с таймаутом
+	joinBinary  func() (string, error) // бинарь для новых машин (подменяется в тестах)
 }
 
 // markDirty просит sync-loop синхронизироваться немедленно (не дожидаясь интервала).
@@ -178,10 +179,36 @@ func New(d Deps) *Server {
 	if d.DesiredPollInterval <= 0 {
 		d.DesiredPollInterval = time.Second
 	}
-	s := &Server{deps: d, mux: http.NewServeMux(), auth: newAuth(d.AdminUser, d.AdminPassword), dirty: make(chan struct{}, 1), joinBinary: selfBinary}
+	s := &Server{
+		deps: d, mux: http.NewServeMux(), auth: newAuth(d.AdminUser, d.AdminPassword),
+		dirty: make(chan struct{}, 1), joinBinary: selfBinary,
+		clusterHTTP: &http.Client{Timeout: clusterHTTPTimeout},
+	}
+	s.auth.log = d.Log
 	s.routes()
 	s.auth.routes(s.mux)
 	return s
+}
+
+// Таймауты HTTP-сервера панели и клиента к мастеру.
+const (
+	panelReadHeaderTimeout = 10 * time.Second
+	panelIdleTimeout       = 2 * time.Minute
+	panelMaxHeaderBytes    = 64 << 10
+	clusterHTTPTimeout     = 10 * time.Second
+)
+
+// newPanelServer - HTTP-сервер панели. Таймаут заголовков и простоя закрывает
+// медленные соединения (Slowloris). ReadTimeout/WriteTimeout не ставим: они
+// обрывают long-poll агентов GET /v1/desired (до минуты), а ReadTimeout ещё и
+// отменяет контекст запроса после чтения тела.
+func newPanelServer(addr string, h http.Handler) *http.Server {
+	return &http.Server{
+		Addr: addr, Handler: h,
+		ReadHeaderTimeout: panelReadHeaderTimeout,
+		IdleTimeout:       panelIdleTimeout,
+		MaxHeaderBytes:    panelMaxHeaderBytes,
+	}
 }
 
 // Handler — http.Handler демона (для httptest и реального ListenAndServe),
@@ -300,7 +327,7 @@ func (s *Server) Run(ctx context.Context, addr string) error {
 	if s.deps.Certs != nil && s.deps.ACME != nil {
 		go s.certsLoop(ctx)
 	}
-	srv := &http.Server{Addr: addr, Handler: s.Handler()}
+	srv := newPanelServer(addr, s.Handler())
 	go func() {
 		<-ctx.Done()
 		sh, cancel := context.WithTimeout(context.Background(), 5*time.Second)

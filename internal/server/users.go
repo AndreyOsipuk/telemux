@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -38,6 +37,18 @@ func (s *Server) requireMaster(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
+// maxUserBody - предел тела создания/продления пользователя.
+const maxUserBody = 16 << 10
+
+// listedUser - пользователь в списке панели, без секрета.
+type listedUser struct {
+	Username     string     `json:"username"`
+	ExpirationAt *time.Time `json:"expiration_at"`
+	MaxTCPConns  *int       `json:"max_tcp_conns"`
+	Enabled      bool       `json:"enabled"`
+	CreatedAt    time.Time  `json:"created_at"`
+}
+
 func (s *Server) routesUsers() {
 	// Список с пагинацией: {data, paging:{total,limit,offset}}.
 	s.mux.HandleFunc("GET /api/users", func(w http.ResponseWriter, r *http.Request) {
@@ -51,8 +62,13 @@ func (s *Server) routesUsers() {
 			s.writeStoreErr(w, err)
 			return
 		}
+		// Секрет - это доступ к прокси: в список панели его не отдаём.
+		list := make([]listedUser, len(users))
+		for i, u := range users {
+			list[i] = listedUser{Username: u.Username, ExpirationAt: u.ExpirationAt, MaxTCPConns: u.MaxTCPConns, Enabled: u.Enabled, CreatedAt: u.CreatedAt}
+		}
 		writeJSON(w, map[string]any{
-			"data":   users,
+			"data":   list,
 			"paging": map[string]int{"total": total, "limit": limit, "offset": offset},
 		})
 	})
@@ -68,7 +84,10 @@ func (s *Server) routesUsers() {
 			ExpirationAt *time.Time `json:"expiration_at"`
 			MaxTCPConns  *int       `json:"max_tcp_conns"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Username == "" {
+		if !s.decodeBody(w, r, maxUserBody, &body, "пользователя ({username, ...})") {
+			return
+		}
+		if body.Username == "" {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("нужен JSON с непустым username"), s.deps.Log)
 			return
 		}
@@ -111,8 +130,7 @@ func (s *Server) routesUsers() {
 		var body struct {
 			ExpirationAt *time.Time `json:"expiration_at"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("нужен JSON {expiration_at}"), s.deps.Log)
+		if !s.decodeBody(w, r, maxUserBody, &body, "{expiration_at}") {
 			return
 		}
 		ok, err := s.deps.Users.SetExpiration(r.Context(), r.PathValue("username"), body.ExpirationAt)
