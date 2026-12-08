@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -116,6 +117,42 @@ func TestProbes_R10_2_ClosedPortFailsAfterTwoAttempts(t *testing.T) {
 	}
 	if dials.Load() != 2 {
 		t.Fatalf("ждали 2 попытки, было %d", dials.Load())
+	}
+}
+
+// timeoutDial: первые fail открытий TCP - таймаут (потерян SYN-ACK), дальше - настоящий dial.
+func timeoutDial(n *atomic.Int32, fail int32) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	d := &net.Dialer{}
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if n.Add(1) <= fail {
+			return nil, &net.OpError{Op: "dial", Net: network, Err: os.ErrDeadlineExceeded}
+		}
+		return d.DialContext(ctx, network, addr)
+	}
+}
+
+// 08.12.2026: путь ps8 -> VK терял ~60% SYN-ACK, обе попытки по таймауту проваливались,
+// вход релея «мигал». Таймаут открытия TCP - повтор до TimeoutAttempts (по умолчанию 4).
+func TestProbes_DialTimeoutRetriedUpToFour(t *testing.T) {
+	addr, _ := tlsEntry(t)
+	var dials atomic.Int32
+	p := &ExitProber{TelegramDCs: []string{}, Dial: timeoutDial(&dials, 3)}
+	r := p.Run(context.Background(), []store.ExitProbe{probeFor(t, addr, "x.example.com")})[0]
+	if !r.OK || dials.Load() != 4 {
+		t.Fatalf("ждали успех с 4-й попытки после трёх таймаутов: %+v, попыток %d", r, dials.Load())
+	}
+}
+
+// Таймаут на всех попытках - провал после TimeoutAttempts с ошибкой TCP.
+func TestProbes_DialTimeoutFailsAfterFour(t *testing.T) {
+	var dials atomic.Int32
+	p := &ExitProber{TelegramDCs: []string{}, Dial: timeoutDial(&dials, 100)}
+	r := p.Run(context.Background(), []store.ExitProbe{probeFor(t, closedAddr(t), "x.example.com")})[0]
+	if r.OK || !strings.HasPrefix(r.Error, "TCP:") || !strings.Contains(r.Error, "timeout") {
+		t.Fatalf("ждали провал TCP по таймауту: %+v", r)
+	}
+	if dials.Load() != 4 {
+		t.Fatalf("ждали 4 попытки, было %d", dials.Load())
 	}
 }
 

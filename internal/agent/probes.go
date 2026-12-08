@@ -45,6 +45,11 @@ const (
 	entryProbeTimeout = 5 * time.Second
 	// entryProbeAttempts - попыток до «провал».
 	entryProbeAttempts = 2
+	// entryProbeTimeoutAttempts - попыток, если TCP не открылся по таймауту: это потеря
+	// пакетов на участке нода -> релей, а не поломка входа. 08.12.2026 ps8 -> VK терял ~60%
+	// SYN-ACK (ТСПУ на обратном пути к IP ps8), две попытки по 5 с часто проваливались обе, и
+	// «вход pr1 не проходит с ноды ps8» мигал каждые несколько минут. 4 x 5 с < probesBudget.
+	entryProbeTimeoutAttempts = 4
 	// telegramProbeTimeout - TCP-connect к одному DC.
 	telegramProbeTimeout = 4 * time.Second
 	// probesParallel - сколько проб идёт одновременно.
@@ -61,6 +66,9 @@ const (
 type ExitProber struct {
 	Timeout  time.Duration // одна попытка пробы входа; по умолчанию 5 с
 	Attempts int           // попыток до провала; по умолчанию 2
+	// TimeoutAttempts - попыток, когда TCP не открылся по таймауту (потеря пакетов в
+	// пути); по умолчанию 4. Отказ порта и ошибки TLS - по-прежнему Attempts.
+	TimeoutAttempts int
 	// TelegramDCs - адреса host:port для пробы Telegram; nil - DefaultTelegramDCs,
 	// пустой срез - проба Telegram выключена.
 	TelegramDCs     []string
@@ -85,6 +93,9 @@ func (p *ExitProber) defaults() {
 	}
 	if p.Attempts <= 0 {
 		p.Attempts = entryProbeAttempts
+	}
+	if p.TimeoutAttempts <= 0 {
+		p.TimeoutAttempts = entryProbeTimeoutAttempts
 	}
 	if p.TelegramDCs == nil {
 		p.TelegramDCs = DefaultTelegramDCs
@@ -281,17 +292,22 @@ func entryResult(e store.ExitProbe) store.ProbeResult {
 		Target: net.JoinHostPort(e.Host, strconv.Itoa(e.Port)), SNI: e.SNI, RelayCode: e.RelayCode, ServerNo: e.ServerNo}
 }
 
-// entry - проба входа: до Attempts попыток TCP + TLS-рукопожатия с SNI.
+// entry - проба входа: до Attempts попыток TCP + TLS-рукопожатия с SNI, до
+// TimeoutAttempts - пока провалы только таймауты открытия TCP.
 func (p *ExitProber) entry(ctx context.Context, e store.ExitProbe) store.ProbeResult {
 	res := entryResult(e)
 	var err error
 	var ms int64
-	for i := 0; i < p.Attempts; i++ {
+	limit := p.Attempts
+	for i := 0; i < limit; i++ {
 		start := p.Now()
 		err = p.handshake(ctx, e.Host, res.Target, e.SNI)
 		ms = p.Now().Sub(start).Milliseconds()
 		if err == nil || ctx.Err() != nil {
 			break
+		}
+		if isDialTimeout(err) {
+			limit = max(limit, p.TimeoutAttempts)
 		}
 	}
 	res.OK, res.Ms, res.At = err == nil, max(ms, 0), p.Now().UTC()
@@ -321,11 +337,27 @@ func (p *ExitProber) handshake(ctx context.Context, host, addr, sni string) erro
 	return nil
 }
 
+// dialTimeoutError - TCP не открылся за отведённое время (SYN или SYN-ACK потерялись).
+type dialTimeoutError struct{ err error }
+
+func (e dialTimeoutError) Error() string { return "TCP: " + e.err.Error() }
+func (e dialTimeoutError) Unwrap() error { return e.err }
+
+// isDialTimeout - провал попытки из-за таймаута открытия TCP (а не отказа порта или TLS).
+func isDialTimeout(err error) bool {
+	var t dialTimeoutError
+	return errors.As(err, &t)
+}
+
 // dialErr - понятная ошибка открытия TCP: резолв имени отдельно от соединения.
 func dialErr(host string, err error) error {
 	var dnsErr *net.DNSError
 	if errors.As(err, &dnsErr) {
 		return fmt.Errorf("резолв %s: %v", host, dnsErr.Err)
+	}
+	var ne net.Error
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()) {
+		return dialTimeoutError{err}
 	}
 	return fmt.Errorf("TCP: %w", err)
 }
