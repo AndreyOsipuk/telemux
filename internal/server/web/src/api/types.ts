@@ -48,7 +48,8 @@ export interface ClusterNode {
 
 export interface User {
   username: string;
-  secret: string;
+  /** Есть только в ответе на создание: список пользователей секреты не отдаёт. */
+  secret?: string;
   expiration_at: string | null;
   max_tcp_conns: number | null;
   enabled: boolean;
