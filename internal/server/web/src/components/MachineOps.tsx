@@ -13,7 +13,8 @@ import type { MetricRange } from '@/api/queries';
 import type { EndpointCheck, MetricPoint } from '@/api/types';
 import ErrorAlert from '@/components/ErrorAlert';
 import LineChart, { ChartLegend } from '@/components/LineChart';
-import type { ChartSeries } from '@/components/LineChart';
+import type { ChartSeries, ChartThreshold } from '@/components/LineChart';
+import { PCT_DANGER, PCT_WARN } from '@/components/MachineCells';
 import { useDuration } from '@/hooks/useRelativeTime';
 import { formatDateTime } from '@/utils/format';
 
@@ -57,7 +58,12 @@ export function MetricsTab({ code }: { code: string }) {
       { key: 'conns', label: t('metrics.connections'), color: c.conns, values: pick(data, (p) => p.connections) },
       { key: 'users', label: t('metrics.usersOnline'), color: c.users, values: pick(data, (p) => p.users_online) },
     ];
-    return { host, net, conns };
+    // Пороги подсветки нагрузки - те же, что красят проценты в таблице машин.
+    const thresholds: (ChartThreshold & { label: string })[] = [
+      { value: PCT_WARN, color: token.colorWarning, label: t('metrics.threshold', { value: PCT_WARN }) },
+      { value: PCT_DANGER, color: token.colorError, label: t('metrics.threshold', { value: PCT_DANGER }) },
+    ];
+    return { host, net, conns, thresholds };
   }, [data, t, token]);
 
   const times = useMemo(() => data.map((p) => Date.parse(p.at)), [data]);
@@ -81,8 +87,8 @@ export function MetricsTab({ code }: { code: string }) {
         <Row gutter={[16, 16]}>
           <Col span={24}>
             <Card size="small" title={t('metrics.host')} loading={q.isPending}>
-              <LineChart times={times} series={charts.host} format={pct} yMax={100} longRange={longRange} testId="chart-host" />
-              <ChartLegend series={charts.host} />
+              <LineChart times={times} series={charts.host} format={pct} yMax={100} longRange={longRange} thresholds={charts.thresholds} testId="chart-host" />
+              <ChartLegend series={charts.host} thresholds={charts.thresholds} />
             </Card>
           </Col>
           <Col span={24}>

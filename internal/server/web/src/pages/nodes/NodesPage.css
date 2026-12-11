@@ -69,3 +69,72 @@
   cursor: pointer;
   white-space: nowrap;
 }
+
+/* Плитки над вкладками: компактно, подпись в одну строку и на телефоне. */
+.fleet-counters {
+  margin-bottom: 8px;
+}
+
+.fleet-counters .ant-statistic-title {
+  margin-bottom: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fleet-counters .ant-statistic-content {
+  font-size: 20px;
+}
+
+.counter-title {
+  cursor: help;
+}
+
+/* Панель над таблицей машин: поиск и фильтры слева, «Добавить машину» справа. */
+.fleet-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.nowrap {
+  white-space: nowrap;
+}
+
+.seen-cell {
+  cursor: help;
+}
+
+/* Телефон: карточки машин вместо таблицы. */
+.machine-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.machine-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.machine-card-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-top: 6px;
+  font-size: 13px;
+}
+
+.machine-card-off {
+  opacity: 0.6;
+}
+
+.machine-cards-pager {
+  margin-top: 12px;
+  text-align: right;
+}

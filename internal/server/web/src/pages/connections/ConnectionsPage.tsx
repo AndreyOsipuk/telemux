@@ -1,6 +1,7 @@
-// «Подключения»: сверху сводка - строка на машину, telemt и mtg рядом (подключений,
-// пользователей онлайн, ответил ли API продукта), свежесть снимка; ниже - пользователи
-// онлайн по последним снимкам с фильтрами и поиском. Обновление раз в 15 секунд.
+// «Подключения»: сверху сводка - строка на машину, в колонке «Продукт» по строке на
+// каждый продукт машины (подключений, пользователей онлайн, ответил ли API продукта),
+// свежесть снимка; ниже - пользователи онлайн по последним снимкам с фильтрами и
+// поиском (фильтры - в адресе страницы). Обновление раз в 15 секунд.
 
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -13,7 +14,7 @@ import { useConnectionsSummary, useMachineUsage } from '@/api/queries';
 import { IdleCount, UsageTag } from '@/components/UsageTag';
 import { offUsage } from '@/utils/machineUsage';
 import type { ConnectionSummary } from '@/api/types';
-import ConnectionsTable, { ProductTag } from '@/components/ConnectionsTable';
+import ConnectionsTable, { PRODUCTS, ProductTag } from '@/components/ConnectionsTable';
 import ErrorAlert from '@/components/ErrorAlert';
 import { secondsSince, useNow, useRelativeTime } from '@/hooks/useRelativeTime';
 import { formatDateTime } from '@/utils/format';
@@ -83,23 +84,21 @@ function Summary() {
         ),
       },
       {
-        title: <ProductTag product="telemt" />,
-        key: 'telemt',
-        width: 220,
+        // Только продукты машины: пустых «-» под отсутствующим продуктом больше нет.
+        title: t('connections.product'),
+        key: 'products',
+        width: 340,
         render: (_v, m) => (
-          <IdleCount usage={usage.get(m.machine)} count={m.telemt?.connections_total}>
-            <ProductCell s={m.telemt} />
-          </IdleCount>
-        ),
-      },
-      {
-        title: <ProductTag product="mtg" />,
-        key: 'mtg',
-        width: 220,
-        render: (_v, m) => (
-          <IdleCount usage={usage.get(m.machine)} count={m.mtg?.connections_total}>
-            <ProductCell s={m.mtg} />
-          </IdleCount>
+          <Space orientation="vertical" size={2}>
+            {PRODUCTS.filter((p) => m[p]).map((p) => (
+              <Space key={p} size={8} data-testid={`summary-${m.machine}-${p}`}>
+                <ProductTag product={p} />
+                <IdleCount usage={usage.get(m.machine)} count={m[p]?.connections_total}>
+                  <ProductCell s={m[p]} />
+                </IdleCount>
+              </Space>
+            ))}
+          </Space>
         ),
       },
       {
@@ -130,7 +129,7 @@ function Summary() {
         columns={columns}
         dataSource={rows}
         loading={summary.isPending}
-        scroll={{ x: 760 }}
+        scroll={{ x: 640 }}
         locale={{ emptyText: summary.isSuccess ? t('connections.summaryEmpty') : <span /> }}
         pagination={rows.length > 20 ? { pageSize: 20, size: 'small' } : false}
       />
@@ -159,7 +158,7 @@ export default function ConnectionsPage() {
       </div>
       <Summary />
       <Card title={t('connections.usersTitle')} extra={<Typography.Text type="secondary">{t('connections.usersHint')}</Typography.Text>} data-testid="connections-users">
-        <ConnectionsTable machineOptions={machines} />
+        <ConnectionsTable machineOptions={machines} urlState />
       </Card>
     </>
   );

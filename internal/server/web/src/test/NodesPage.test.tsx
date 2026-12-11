@@ -1,5 +1,5 @@
-// Тесты экрана «Машины»: раздел «Машины флота» (/api/v1/machines, постранично) и
-// узлы управления кластером (/api/nodes) со статусом по последнему heartbeat.
+// Тесты экрана «Машины»: вкладка «Машины» (/api/v1/machines, постранично) и вкладка
+// «Узлы кластера» (/api/nodes) со статусом по последнему heartbeat.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -95,28 +95,48 @@ describe('NodesPage: машины флота', () => {
     renderWithProviders(<NodesPage />);
     await within(screen.getByTestId('fleet-machines')).findByText('0.6.1');
 
-    expect(screen.getByText(ru.nodes.fleetTitle)).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: ru.nodes.tabs.machines })).toHaveAttribute('aria-selected', 'true');
     const relay = fleetRow('relay-a');
     expect(within(relay).getByText(ru.kinds.relay)).toBeInTheDocument();
     expect(within(relay).getByText('0.6.1')).toBeInTheDocument();
-    expect(within(relay).getByText('через exit-a1')).toBeInTheDocument();
-    expect(within(relay).getByTestId('res-telemt.users')).toHaveTextContent('telemt.users 9');
-    expect(within(relay).getByTestId('res-telemt.users')).toHaveAttribute('data-state', 'applied');
-    expect(within(relay).getByTestId('res-mtg.config')).toHaveAttribute('data-state', 'failed');
-    expect(within(relay).getByText('mtg.config: mtg: bad secret')).toBeInTheDocument();
     expect(within(relay).getByText(/^\d+ секунд\S* назад$/)).toBeInTheDocument();
+    // Мост отчёта - в подсказке у «видели», чтобы не обрезался в узкой колонке.
+    expect(within(relay).queryByText('через exit-a1')).not.toBeInTheDocument();
+    await user.hover(within(relay).getByTestId('seen-relay-a'));
+    expect(await screen.findByText('через exit-a1')).toBeInTheDocument();
+    expect(screen.getByText('агент 0.6.1')).toBeInTheDocument();
+    await user.unhover(within(relay).getByTestId('seen-relay-a'));
+
+    // Ресурсы - одной плашкой худшего состояния, полный список с ревизиями - по наведению.
+    const res = within(relay).getByTestId('res-summary');
+    expect(res).toHaveTextContent('1 ошибка');
+    expect(res).toHaveAttribute('data-state', 'failed');
+    expect(within(relay).queryByTestId('res-telemt.users')).not.toBeInTheDocument();
+    await user.hover(res);
+    const resPop = await screen.findByTestId('res-popover');
+    expect(within(resPop).getByTestId('res-telemt.users')).toHaveTextContent('telemt.users 9');
+    expect(within(resPop).getByTestId('res-telemt.users')).toHaveAttribute('data-state', 'applied');
+    expect(within(resPop).getByTestId('res-mtg.config')).toHaveAttribute('data-state', 'failed');
+    expect(within(resPop).getByText('mtg.config: mtg: bad secret')).toBeInTheDocument();
+    await user.unhover(res);
 
     const exit = fleetRow('exit-a1');
     expect(within(exit).getByText(ru.kinds.exit)).toBeInTheDocument();
     expect(within(exit).getByText('relay-a')).toBeInTheDocument();
-    expect(within(exit).getByTestId('check-bridge')).toHaveTextContent(`bridge: ${ru.fleet.checkFailed}`);
-    expect(within(exit).getByText('tunnel down')).toBeInTheDocument();
     expect(within(exit).getByText(ru.fleet.noResources)).toBeInTheDocument();
+    // Проверки - плашкой с именами непрошедших, ошибка - по наведению.
+    const checks = within(exit).getByTestId('checks-summary');
+    expect(checks).toHaveTextContent('bridge');
+    expect(checks).toHaveAttribute('data-failed', '1');
+    await user.hover(checks);
+    const checksPop = await screen.findByTestId('checks-popover');
+    expect(within(checksPop).getByTestId('check-bridge')).toHaveTextContent(`bridge: ${ru.fleet.checkFailed}`);
+    expect(within(checksPop).getByText('tunnel down')).toBeInTheDocument();
 
     // Выключенная машина по умолчанию скрыта, мастеру уходит enabled=true.
     expect(within(screen.getByTestId('fleet-machines')).queryByText('exit-new')).not.toBeInTheDocument();
     const calls = () => fetchFn.mock.calls.map(([u]) => String(u)).filter((u) => u.startsWith('/api/v1/machines'));
-    expect(calls()[0]).toBe('/api/v1/machines?enabled=true&limit=20&offset=0');
+    expect(calls()[0]).toBe('/api/v1/machines?enabled=true&limit=50&offset=0');
 
     await user.click(screen.getByTestId('show-disabled'));
     await within(screen.getByTestId('fleet-machines')).findByText('exit-new');
@@ -127,7 +147,7 @@ describe('NodesPage: машины флота', () => {
     expect(code.querySelector('.machine-code-line')).toHaveTextContent('exit-new');
     expect(code.querySelector('.machine-code-line')).not.toHaveTextContent(ru.nodes.disabled);
     expect(code.querySelector('.machine-code-tags')).toHaveTextContent(ru.nodes.disabled);
-    expect(calls()).toContain('/api/v1/machines?limit=20&offset=0');
+    expect(calls()).toContain('/api/v1/machines?limit=50&offset=0');
   });
 
   it('колонок с версиями telemt и mtg-multi в таблице машин нет; колонка пути подписана', async () => {
@@ -155,21 +175,22 @@ describe('NodesPage: машины флота', () => {
     expect(await screen.findByText(ru.nodes.fleetEmpty)).toBeInTheDocument();
   });
 
-  it('пагинация: вторая страница - offset=20', async () => {
-    const many = Array.from({ length: 23 }, (_, i) => machine(`m-${String(i + 1).padStart(2, '0')}`));
+  it('пагинация: страница по 50, вторая - offset=50', async () => {
+    const many = Array.from({ length: 53 }, (_, i) => machine(`m-${String(i + 1).padStart(2, '0')}`));
     const fetchFn = mockFetch(backend(many));
     const user = userEvent.setup();
 
     renderWithProviders(<NodesPage />);
     const fleet = screen.getByTestId('fleet-machines');
     await within(fleet).findByText('m-01');
-    expect(within(fleet).getByText('Всего 23')).toBeInTheDocument();
+    expect(within(fleet).getByText('Всего 53')).toBeInTheDocument();
+    expect(within(fleet).getByText('m-50')).toBeInTheDocument();
 
     await user.click(within(fleet).getByRole('button', { name: 'Страница 2' }));
 
-    expect(await within(fleet).findByText('m-21')).toBeInTheDocument();
+    expect(await within(fleet).findByText('m-51')).toBeInTheDocument();
     expect(within(fleet).queryByText('m-01')).not.toBeInTheDocument();
-    expect(fetchFn.mock.calls.map(([u]) => String(u))).toContain('/api/v1/machines?enabled=true&limit=20&offset=20');
+    expect(fetchFn.mock.calls.map(([u]) => String(u))).toContain('/api/v1/machines?enabled=true&limit=50&offset=50');
   });
 
   it('500 у машин флота - понятный текст, реестр узлов при этом виден', async () => {
@@ -179,11 +200,14 @@ describe('NodesPage: машины флота', () => {
       return undefined;
     });
 
+    const user = userEvent.setup();
+
     renderWithProviders(<NodesPage />);
 
     const fleet = screen.getByTestId('fleet-machines');
     expect(await within(fleet).findByText('Ошибка сервера (500). Подробности - в журнале демона.')).toBeInTheDocument();
     expect(screen.queryByText(/pq: boom/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: ru.nodes.tabs.cluster }));
     expect(await within(screen.getByTestId('cluster-nodes')).findByText('master-1')).toBeInTheDocument();
   });
 
@@ -203,13 +227,13 @@ describe('NodesPage: машины флота', () => {
     const { queryClient } = renderWithProviders(<NodesPage />);
     await within(screen.getByTestId('fleet-machines')).findByText('0.6.1');
 
-    const q = queryClient.getQueryCache().find({ queryKey: qk.machines(20, 0, true) });
+    const q = queryClient.getQueryCache().find({ queryKey: qk.machines(50, 0, true) });
     expect((q?.options as { refetchInterval?: unknown }).refetchInterval).toBe(FLEET_REFRESH_MS);
   });
 });
 
 describe('NodesPage: узлы управления кластером', () => {
-  it('отдельная таблица с подписью, статусы и «выключена» для disabled', async () => {
+  it('вкладка из адреса: подпись, статусы, «выключена» и порог 90 с в подсказке', async () => {
     const now = Date.now();
     const iso = (sec: number) => new Date(now - sec * 1000).toISOString();
     mockFetch((url) =>
@@ -227,9 +251,12 @@ describe('NodesPage: узлы управления кластером', () => {
         : undefined,
     );
 
-    renderWithProviders(<NodesPage />);
+    const user = userEvent.setup();
+
+    renderWithProviders(<NodesPage />, { route: '/nodes?tab=cluster' });
 
     const cluster = screen.getByTestId('cluster-nodes');
+    expect(screen.queryByTestId('fleet-machines')).not.toBeInTheDocument();
     expect(await within(cluster).findByText('fresh')).toBeInTheDocument();
     expect(within(cluster).getByText(ru.nodes.clusterTitle)).toBeInTheDocument();
     expect(within(cluster).getByText(ru.nodes.clusterHint)).toBeInTheDocument();
@@ -237,16 +264,35 @@ describe('NodesPage: узлы управления кластером', () => {
     expect(within(cluster).getByText(ru.status.offline)).toBeInTheDocument();
     expect(within(cluster).getByText(ru.status.unknown)).toBeInTheDocument();
     expect(within(cluster).getByText(ru.nodes.disabled)).toBeInTheDocument();
+
+    // «не в сети» рядом с «видели 15 минут назад» объяснён порогом heartbeat.
+    const hint = ru.nodes.staleHint.replace('{{seconds}}', String(NODE_STALE_SECONDS));
+    expect(screen.queryByText(hint)).not.toBeInTheDocument();
+    await user.hover(within(cluster).getByTestId('node-offline-stale'));
+    expect(await screen.findByText(hint)).toBeInTheDocument();
+    // У «в сети» отдельной подсказки нет.
+    expect(within(cluster).queryByTestId('node-offline-fresh')).not.toBeInTheDocument();
   });
 
   it('ошибка сети - баннер с понятным текстом', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('Failed to fetch'))));
 
+    const user = userEvent.setup();
+
     renderWithProviders(<NodesPage />);
 
-    // Каждый раздел (машины, версии, кластер) - со своим баннером.
+    // Каждая вкладка (машины, версии, кластер) - со своим баннером; скрытые не рендерятся.
     await screen.findAllByText(ru.errors.network, {}, { timeout: 5000 });
-    expect(screen.getAllByText(ru.errors.network)).toHaveLength(3);
+    expect(within(screen.getByTestId('fleet-machines')).getAllByText(ru.errors.network)).toHaveLength(1);
+    expect(screen.getAllByText(ru.errors.network)).toHaveLength(1);
+
+    await user.click(screen.getByRole('tab', { name: ru.nodes.tabs.stack }));
+    expect(await within(screen.getByTestId('stack-card')).findByText(ru.errors.network, {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.queryByTestId('fleet-machines')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: ru.nodes.tabs.cluster }));
+    expect(await within(screen.getByTestId('cluster-nodes')).findByText(ru.errors.network, {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.queryByTestId('stack-card')).not.toBeInTheDocument();
   });
 });
 
@@ -331,11 +377,17 @@ describe('NodesPage: runtime машин и карточка машины', () =>
 
     await within(screen.getByTestId('fleet-machines')).findAllByText('12.5%');
     const relay = fleetRow('relay-a');
-    expect(within(relay).getByText(ru.status.online)).toBeInTheDocument();
+    // Статус - итоговый: у релея ревизия не дошла, агент при этом в сети - второй строкой.
+    expect(within(relay).getByText(ru.health.short.behind)).toBeInTheDocument();
+    expect(within(relay).getByText('агент: в сети')).toBeInTheDocument();
     expect(within(relay).getByText('12.5%')).toBeInTheDocument();
-    expect(within(relay).getByText('3 д')).toBeInTheDocument();
+    expect(within(relay).getByText('40%')).toBeInTheDocument();
+    expect(within(relay).getByText('55%')).toBeInTheDocument();
+    expect(within(relay).getByText('40')).toBeInTheDocument();
+    // Аптайм - в карточке машины, в таблице ему места нет.
+    expect(within(relay).queryByText('3 д')).not.toBeInTheDocument();
     expect(within(fleetRow('exit-a1')).getByText(ru.status.degraded)).toBeInTheDocument();
-    expect(within(fleetRow('exit-old')).getByText(ru.status.offline)).toBeInTheDocument();
+    expect(within(fleetRow('exit-old')).getByText(/^молчит /)).toBeInTheDocument();
   });
 
   it('клик по машине - карточка: состояние, ресурсы, подключения, журнал, история, сертификаты', async () => {

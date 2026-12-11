@@ -28,3 +28,21 @@
     animation: none;
   }
 }
+
+/* Итоговый статус машины (MachineCells, HealthView). */
+.health-cell {
+  line-height: 1.35;
+}
+.health-agent {
+  font-size: 12px;
+  padding-inline-start: 14px;
+  color: var(--ant-color-text-tertiary);
+  white-space: nowrap;
+}
+.health-more {
+  font-size: 12px;
+}
+.health-tip-agent {
+  margin-top: 4px;
+  opacity: 0.75;
+}

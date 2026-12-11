@@ -218,6 +218,7 @@ export default function StackCard({ showDisabled = true }: { showDisabled?: bool
 
   return (
     <Card
+      size="small"
       title={t('stack.title')}
       extra={
         <Tooltip title={isMaster ? t('stack.checkHint') : t('role.writeOnMaster')}>

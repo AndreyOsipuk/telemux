@@ -25,6 +25,7 @@ import type {
   Me,
   NewTarget,
   NewUser,
+  UserListFilter,
   Page,
   Pair,
   Role,
@@ -69,8 +70,15 @@ export const api = {
   syncNow: () => request<SyncStatus>('/api/sync', { method: 'POST' }),
   nodes: () => request<{ nodes: ClusterNode[] }>('/api/nodes'),
 
-  users: (limit: number, offset: number) =>
-    request<Page<User>>(`/api/users?limit=${limit}&offset=${offset}`),
+  // Пустые q/status/sort в адрес не попадают.
+  users: (limit: number, offset: number, f: UserListFilter = {}) => {
+    const extra = new URLSearchParams();
+    if (f.q?.trim()) extra.set('q', f.q.trim());
+    if (f.status) extra.set('status', f.status);
+    if (f.sort) extra.set('sort', f.sort);
+    const tail = extra.toString();
+    return request<Page<User>>(`/api/users?limit=${limit}&offset=${offset}${tail ? `&${tail}` : ''}`);
+  },
   createUser: (u: NewUser) => request<User>('/api/users', { method: 'POST', body: u }),
   deleteUser: (username: string) =>
     request<{ ok: boolean }>(`/api/users/${enc(username)}`, { method: 'DELETE' }),

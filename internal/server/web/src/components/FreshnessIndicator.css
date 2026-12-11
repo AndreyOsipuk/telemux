@@ -1,0 +1,54 @@
+.freshness {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 8px;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+}
+
+.freshness.is-compact {
+  justify-content: center;
+  padding: 4px 0;
+}
+
+.freshness-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.freshness.is-paused .freshness-text {
+  color: var(--ant-color-warning);
+}
+
+.freshness-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  transition:
+    background-color 0.2s,
+    color 0.2s;
+}
+
+.freshness-toggle:hover,
+.freshness-toggle:focus-visible {
+  background-color: color-mix(in srgb, var(--ant-color-primary) 12%, transparent);
+  color: var(--ant-color-primary);
+  outline: none;
+}
+
+.freshness.is-paused .freshness-toggle {
+  color: var(--ant-color-warning);
+}

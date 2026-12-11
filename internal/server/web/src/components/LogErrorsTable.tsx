@@ -57,7 +57,9 @@ function KindTag({ kind }: { kind: LogErrorKind }) {
   return <Tag color={KIND_COLOR[kind] ?? 'default'}>{t(`logKind.${kind}`, { defaultValue: kind })}</Tag>;
 }
 
-export default function LogErrorsTable({ machine }: { machine?: string }) {
+// showWindow=false - без строки «за 24 часа, сначала частые»: на «Обзоре» это уже
+// сказано заголовком карточки.
+export default function LogErrorsTable({ machine, showWindow = true }: { machine?: string; showWindow?: boolean }) {
   const { t } = useTranslation();
   const paging = usePaging(20);
   const log = useLogErrors(machine, paging.pageSize, paging.offset);
@@ -101,9 +103,11 @@ export default function LogErrorsTable({ machine }: { machine?: string }) {
 
   return (
     <>
-      <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
-        {t('logErrors.window')}
-      </Typography.Paragraph>
+      {showWindow && (
+        <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
+          {t('logErrors.window')}
+        </Typography.Paragraph>
+      )}
       {log.isError && <ErrorAlert error={log.error} onRetry={() => log.refetch()} />}
       <Table<LogErrorRow>
         rowKey={rowKey}
