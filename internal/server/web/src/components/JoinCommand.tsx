@@ -94,21 +94,71 @@ export function JoinCommandView({ join, renewed = false }: { join: JoinCommand; 
   );
 }
 
-// Действие «Команда установки» у машины в таблице: окно с предупреждением, что
-// прежняя команда сгорит, затем - новая команда.
+// Окно «Команда установки» для существующей машины: предупреждение, что прежняя
+// команда сгорит, затем - новая команда. Открывается кнопкой (JoinCommandButton) или
+// пунктом меню действий машины.
+export function JoinCommandModal({
+  code,
+  hasAgent,
+  open,
+  onClose,
+}: {
+  code: string;
+  hasAgent: boolean;
+  open: boolean;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const join = useCreateJoin();
+
+  const close = () => {
+    onClose();
+    join.reset();
+  };
+
+  return (
+    <Modal
+      open={open}
+      title={t('join.titleOf', { code })}
+      onCancel={close}
+      destroyOnHidden
+      width={720}
+      footer={
+        join.data ? (
+          <Button type="primary" onClick={close}>
+            {t('common.close')}
+          </Button>
+        ) : (
+          <Space>
+            <Button onClick={close}>{t('common.cancel')}</Button>
+            <Button type="primary" loading={join.isPending} onClick={() => join.mutate(code)}>
+              {t('join.issue')}
+            </Button>
+          </Space>
+        )
+      }
+    >
+      {join.isError && <ErrorAlert error={join.error} title={t('join.failed')} />}
+      {join.data ? (
+        <JoinCommandView join={join.data} renewed />
+      ) : (
+        <Space orientation="vertical" size={8}>
+          <Typography.Text>{t('join.renewWarning')}</Typography.Text>
+          {hasAgent && <Typography.Text type="secondary">{t('join.hasAgentNote')}</Typography.Text>}
+        </Space>
+      )}
+    </Modal>
+  );
+}
+
+// Действие «Команда установки» у машины кнопкой.
 export function JoinCommandButton({ code, hasAgent }: { code: string; hasAgent: boolean }) {
   const { t } = useTranslation();
   const isMaster = useIsMaster();
   const [open, setOpen] = useState(false);
-  const join = useCreateJoin();
-
-  const close = () => {
-    setOpen(false);
-    join.reset();
-  };
 
   // Окно рендерится порталом, но события React всплывают по дереву компонентов - до
-  // строки таблицы, которая по клику открывает историю. Гасим их здесь.
+  // строки таблицы, которая по клику открывает карточку. Гасим их здесь.
   return (
     <span onClick={(e) => e.stopPropagation()}>
       <Tooltip title={isMaster ? undefined : t('role.writeOnMaster')}>
@@ -124,37 +174,7 @@ export function JoinCommandButton({ code, hasAgent }: { code: string; hasAgent: 
           {t('join.action')}
         </Button>
       </Tooltip>
-      <Modal
-        open={open}
-        title={t('join.titleOf', { code })}
-        onCancel={close}
-        destroyOnHidden
-        width={720}
-        footer={
-          join.data ? (
-            <Button type="primary" onClick={close}>
-              {t('common.close')}
-            </Button>
-          ) : (
-            <Space>
-              <Button onClick={close}>{t('common.cancel')}</Button>
-              <Button type="primary" loading={join.isPending} onClick={() => join.mutate(code)}>
-                {t('join.issue')}
-              </Button>
-            </Space>
-          )
-        }
-      >
-        {join.isError && <ErrorAlert error={join.error} title={t('join.failed')} />}
-          {join.data ? (
-            <JoinCommandView join={join.data} renewed />
-          ) : (
-            <Space orientation="vertical" size={8}>
-              <Typography.Text>{t('join.renewWarning')}</Typography.Text>
-              {hasAgent && <Typography.Text type="secondary">{t('join.hasAgentNote')}</Typography.Text>}
-            </Space>
-          )}
-      </Modal>
+      <JoinCommandModal code={code} hasAgent={hasAgent} open={open} onClose={() => setOpen(false)} />
     </span>
   );
 }

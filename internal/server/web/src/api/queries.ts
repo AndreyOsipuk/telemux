@@ -6,7 +6,7 @@ import { api } from './client';
 import { machineUsage } from '@/utils/machineUsage';
 import { useMemo } from 'react';
 import { ApiError } from './http';
-import type { StackStatus, StackUpdateRequest, ConfigSource, ConnFilter, MachineEvent, MachineKind, MetricStep, NewTarget, PairMachine, ServerFilter, ServerInput } from './types';
+import type { StackStatus, StackUpdateRequest, ConfigSource, ConnFilter, MachineEvent, MachineKind, MetricStep, NewTarget, PairMachine, ServerFilter, ServerInput, UserListFilter } from './types';
 
 export const qk = {
   me: ['me'] as const,
@@ -14,7 +14,8 @@ export const qk = {
   version: ['version'] as const,
   sync: ['sync'] as const,
   nodes: ['nodes'] as const,
-  users: (limit: number, offset: number) => ['users', limit, offset] as const,
+  users: (limit: number, offset: number, f: UserListFilter = {}) =>
+    ['users', limit, offset, f.q ?? '', f.status ?? '', f.sort ?? ''] as const,
   usersAll: ['users'] as const,
   machines: (limit: number, offset: number, enabled?: boolean) => ['machines', limit, offset, enabled ?? 'all'] as const,
   pairs: (limit: number, offset: number) => ['pairs', limit, offset] as const,
@@ -72,10 +73,10 @@ export const useSyncStatus = () =>
   useQuery({ queryKey: qk.sync, queryFn: api.syncStatus, refetchInterval: 15_000 });
 export const useNodes = () =>
   useQuery({ queryKey: qk.nodes, queryFn: api.nodes, refetchInterval: FLEET_REFRESH_MS });
-export const useUsers = (limit: number, offset: number) =>
+export const useUsers = (limit: number, offset: number, f: UserListFilter = {}) =>
   useQuery({
-    queryKey: qk.users(limit, offset),
-    queryFn: () => api.users(limit, offset),
+    queryKey: qk.users(limit, offset, f),
+    queryFn: () => api.users(limit, offset, f),
     placeholderData: keepPreviousData,
   });
 export const useMachines = (limit: number, offset: number, enabled?: boolean) =>

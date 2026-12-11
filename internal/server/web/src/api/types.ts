@@ -61,6 +61,17 @@ export interface NewUser {
   max_tcp_conns?: number | null;
 }
 
+// Фильтр списка пользователей (GET /api/users): q - подстрока логина без учёта регистра,
+// status - состояние, sort - поле сортировки, «-» впереди - по убыванию. Пусто - без условия.
+export type UserStatusFilter = 'active' | 'expired' | 'disabled';
+export type UserSortField = 'username' | 'expiration_at' | 'created_at';
+export type UserSort = UserSortField | `-${UserSortField}`;
+export interface UserListFilter {
+  q?: string;
+  status?: UserStatusFilter;
+  sort?: UserSort;
+}
+
 // ---- флот: машины, пары, дрейф, журнал применений (api/openapi.yaml) ----
 
 export type Paging = components['schemas']['Paging'];

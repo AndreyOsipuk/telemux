@@ -48,8 +48,15 @@
   opacity: 0.55;
 }
 .map-node-sub {
+  display: block;
   font-size: 12px;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Цифры из несвежего отчёта: прошлые, а не текущие. */
+.map-node-stale {
+  color: var(--ant-color-text-quaternary);
 }
 .map-label {
   position: absolute;
@@ -93,4 +100,8 @@
 }
 .map-line-dashed {
   border-top-style: dashed;
+}
+.map-line-dotted {
+  border-top-style: dotted;
+  border-top-width: 3px;
 }

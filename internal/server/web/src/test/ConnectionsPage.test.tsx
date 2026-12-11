@@ -1,9 +1,11 @@
-// Тесты «Подключений»: сводка по машинам и продуктам, пользователи онлайн, фильтры
-// (машина, продукт, минимум подключений, поиск по пользователю), активные IP
+// Тесты «Подключений»: сводка по машинам (одна колонка «Продукт» - только продукты
+// машины), пользователи онлайн, фильтры (машина, продукт, минимум подключений, поиск по
+// пользователю) - в адресе страницы, «Трафик» скрыт без значений, активные IP
 // раскрываются списком, пагинация с сервера, ошибки 401 и 500, обновление раз в 15 с.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useLocation } from 'react-router';
 
 import { CONNECTIONS_REFRESH_MS } from '@/api/queries';
 import type { Connection, ConnectionSummary } from '@/api/types';
@@ -66,16 +68,30 @@ const connCalls = (fn: ReturnType<typeof mockFetch>) =>
 
 const usersCard = () => screen.getByTestId('connections-users');
 
+// Текущий адрес страницы - проверить, что фильтры попали в URL.
+function Location() {
+  return <div data-testid="location">{useLocation().search}</div>;
+}
+const location = () => screen.getByTestId('location').textContent ?? '';
+const headers = (el: HTMLElement) => within(el).getAllByRole('columnheader').map((h) => h.textContent);
+
 describe('ConnectionsPage', () => {
-  it('сводка: одна строка на машину, telemt и mtg рядом; API и свежесть', async () => {
-    mockFetch(backend());
+  it('сводка: одна строка на машину, продукты в одной колонке; API и свежесть', async () => {
+    mockFetch(backend(CONNS, [...SUMMARY, { ...SUMMARY[0], machine: 'ps5', connections_total: 7, users_online: 3 }]));
 
     renderWithProviders(<ConnectionsPage />);
 
     const summary = screen.getByTestId('connections-summary');
-    expect(await within(summary).findByText('340 подкл. · 118 онлайн')).toBeInTheDocument();
-    expect(within(summary).getByText('0 подкл. · 0 онлайн')).toBeInTheDocument();
-    expect(summary.querySelectorAll('tbody tr[data-row-key]')).toHaveLength(1);
+    expect(await within(summary).findByTestId('summary-relay-a-telemt')).toHaveTextContent('telemt340 подкл. · 118 онлайн');
+    expect(within(summary).getByTestId('summary-relay-a-mtg')).toHaveTextContent('mtg-multi0 подкл. · 0 онлайн');
+    expect(summary.querySelectorAll('tbody tr[data-row-key]')).toHaveLength(2);
+    // Колонка «Продукт» одна, отдельных колонок telemt / mtg-multi нет.
+    expect(headers(summary)).toEqual([ru.connections.machine, ru.connections.product, ru.connections.freshness]);
+    // У ps5 только telemt: прочерка под mtg нет.
+    const ps5 = summary.querySelector<HTMLElement>('tr[data-row-key="ps5"]')!;
+    expect(within(ps5).getByTestId('summary-ps5-telemt')).toHaveTextContent('7 подкл. · 3 онлайн');
+    expect(within(ps5).queryByTestId('summary-ps5-mtg')).not.toBeInTheDocument();
+    expect(within(ps5).queryByText('-')).not.toBeInTheDocument();
     expect(within(summary).getByText(ru.drawer.apiDown)).toBeInTheDocument();
     expect(within(summary).getByText(ru.connections.stale)).toBeInTheDocument();
   });
@@ -100,6 +116,34 @@ describe('ConnectionsPage', () => {
     expect(within(card).getByText('bob_2')).toBeInTheDocument();
     expect(within(card).getByText('1.5 KB / 5 MB')).toBeInTheDocument();
     expect(connCalls(fetchFn)[0]).toBe('/api/v1/connections?min_connections=1&limit=20&offset=0');
+  });
+
+  it('«Трафик» скрыт, если на странице только telemt; появляется с mtg', async () => {
+    mockFetch(backend([connection('relay-a', 'alice_1', { connections: 3 })]));
+
+    const { unmount } = renderWithProviders(<ConnectionsPage />);
+    const card = usersCard();
+    await within(card).findByText('alice_1');
+    expect(headers(card)).not.toContain(ru.connections.traffic);
+    unmount();
+
+    mockFetch(backend());
+    renderWithProviders(<ConnectionsPage />);
+    await within(usersCard()).findByText('bob_2');
+    expect(headers(usersCard())).toContain(ru.connections.traffic);
+  });
+
+  it('фильтры читаются из адреса', async () => {
+    const fetchFn = mockFetch(backend());
+
+    renderWithProviders(<ConnectionsPage />, { route: '/connections?product=mtg&min=any&user=bo' });
+
+    const card = usersCard();
+    expect(await within(card).findByText('bob_2')).toBeInTheDocument();
+    expect(within(card).queryByText('alice_1')).not.toBeInTheDocument();
+    expect(connCalls(fetchFn)[0]).toBe('/api/v1/connections?product=mtg&user=bo&limit=20&offset=0');
+    expect(within(card).getByRole('textbox', { name: ru.connections.search })).toHaveValue('bo');
+    expect(within(card).getByRole('spinbutton', { name: ru.connections.minConnections })).toHaveValue('');
   });
 
   it('активные IP раскрываются списком', async () => {
@@ -136,11 +180,17 @@ describe('ConnectionsPage', () => {
     expect(connCalls(fetchFn).at(-1)).toBe('/api/v1/connections?min_connections=1&user=bo&limit=20&offset=0');
   });
 
-  it('фильтры машины, продукта и минимума подключений', async () => {
+  it('фильтры машины, продукта и минимума подключений - в запросе и в адресе', async () => {
     const fetchFn = mockFetch(backend());
     const user = userEvent.setup();
 
-    renderWithProviders(<ConnectionsPage />);
+    renderWithProviders(
+      <>
+        <ConnectionsPage />
+        <Location />
+      </>,
+      { route: '/connections' },
+    );
     const card = usersCard();
     await within(card).findByText('alice_1');
 
@@ -162,6 +212,8 @@ describe('ConnectionsPage', () => {
     expect(urlParam(last, 'product')).toBe('mtg');
     expect(urlParam(last, 'min_connections')).toBe('2');
     expect(await within(card).findByText(ru.connections.empty)).toBeInTheDocument();
+    const loc = new URLSearchParams(location());
+    expect([loc.get('machine'), loc.get('product'), loc.get('min')]).toEqual(['relay-a', 'mtg', '2']);
   });
 
   it('пагинация с сервера: вторая страница - offset=20', async () => {

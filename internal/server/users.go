@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/AndreyOsipuk/telemux/internal/store"
@@ -18,7 +19,7 @@ type UserAdmin interface {
 	DeleteUser(ctx context.Context, username string) (bool, error)
 	SetExpiration(ctx context.Context, username string, exp *time.Time) (bool, error)
 	SetEnabled(ctx context.Context, username string, enabled bool) (bool, error)
-	ListUsersPage(ctx context.Context, limit, offset int) ([]store.User, int, error)
+	ListUsersPage(ctx context.Context, f store.UserListFilter, limit, offset int) ([]store.User, int, error)
 	ReconcileUsers(ctx context.Context, rows []store.ImportRow, force bool) (store.ReconcileResult, error)
 }
 
@@ -39,15 +40,27 @@ func (s *Server) requireMaster(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func (s *Server) routesUsers() {
-	// Список с пагинацией: {data, paging:{total,limit,offset}}.
+	// Список с пагинацией: {data, paging:{total,limit,offset}}; total - с учётом фильтра.
+	// Необязательные q (подстрока логина без учёта регистра), status
+	// (active|expired|disabled), sort (username|expiration_at|created_at, «-» - по убыванию).
+	// Неизвестные status/sort - 400 bad_user_filter.
 	s.mux.HandleFunc("GET /api/users", func(w http.ResponseWriter, r *http.Request) {
 		limit, offset, err := parsePaging(r)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err, s.deps.Log)
 			return
 		}
-		users, total, err := s.deps.Users.ListUsersPage(r.Context(), limit, offset)
+		f, err := parseUserFilter(r)
 		if err != nil {
+			writeErr(w, http.StatusBadRequest, codedErr("bad_user_filter", err), s.deps.Log)
+			return
+		}
+		users, total, err := s.deps.Users.ListUsersPage(r.Context(), f, limit, offset)
+		if err != nil {
+			if errors.Is(err, store.ErrBadUserFilter) {
+				writeErr(w, http.StatusBadRequest, codedErr("bad_user_filter", err), s.deps.Log)
+				return
+			}
 			s.writeStoreErr(w, err)
 			return
 		}
@@ -151,6 +164,23 @@ func (s *Server) routesUsers() {
 			writeJSON(w, map[string]any{"ok": true})
 		})
 	}
+}
+
+// maxUserQueryLen - предел длины поиска по логину: длиннее логинов не бывает.
+const maxUserQueryLen = 100
+
+// parseUserFilter читает q/status/sort списка пользователей и проверяет их до похода в базу.
+func parseUserFilter(r *http.Request) (store.UserListFilter, error) {
+	q := r.URL.Query()
+	f := store.UserListFilter{
+		Q:      strings.TrimSpace(q.Get("q")),
+		Status: store.UserStatusFilter(q.Get("status")),
+		Sort:   q.Get("sort"),
+	}
+	if len([]rune(f.Q)) > maxUserQueryLen {
+		return f, fmt.Errorf("q - не длиннее %d символов", maxUserQueryLen)
+	}
+	return f, f.Validate()
 }
 
 // Пагинация списков: limit 1..100 (по умолчанию 20, больше 100 - зажимается

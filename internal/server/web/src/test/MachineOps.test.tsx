@@ -206,14 +206,14 @@ describe('MetricsTab', () => {
 });
 
 describe('EventsPage', () => {
-  it('новые события первыми, фильтр по виду', async () => {
+  it('лента: новые события первыми, фильтр по виду', async () => {
     const user = userEvent.setup();
     const ev: MachineEvent[] = [
-      { id: 1, at: '2026-06-01T10:00:00Z', machine: 'pr4', kind: 'down', detail: 'агент молчит' },
-      { id: 2, at: '2026-06-01T11:00:00Z', machine: 'pr4', kind: 'up', detail: 'снова отчитывается' },
+      { id: 1, at: new Date(Date.now() - 2 * 3600_000).toISOString(), machine: 'pr4', kind: 'down', detail: 'агент молчит' },
+      { id: 2, at: new Date(Date.now() - 3600_000).toISOString(), machine: 'pr4', kind: 'up', detail: 'снова отчитывается' },
     ];
     mockFetch((url) => (urlPath(url) === '/api/v1/events' ? { body: { data: ev, paging: { total: 2, limit: 500, offset: 0 } } } : undefined));
-    renderWithProviders(<EventsPage />);
+    renderWithProviders(<EventsPage />, { route: '/events?mode=feed' });
     await screen.findByText('снова отчитывается');
     const rows = document.querySelectorAll('tbody tr[data-row-key]');
     expect([...rows].map((r) => r.getAttribute('data-row-key'))).toEqual(['2', '1']);

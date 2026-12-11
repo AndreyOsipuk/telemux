@@ -28,7 +28,7 @@ func (e errUsers) SetExpiration(context.Context, string, *time.Time) (bool, erro
 	return false, e.err
 }
 func (e errUsers) SetEnabled(context.Context, string, bool) (bool, error) { return false, e.err }
-func (e errUsers) ListUsersPage(context.Context, int, int) ([]store.User, int, error) {
+func (e errUsers) ListUsersPage(context.Context, store.UserListFilter, int, int) ([]store.User, int, error) {
 	return nil, 0, e.err
 }
 func (e errUsers) ReconcileUsers(context.Context, []store.ImportRow, bool) (store.ReconcileResult, error) {
