@@ -515,7 +515,9 @@
     "minConnections": "connections from",
     "empty": "No connections",
     "cell": "{{conns}} conn. · {{users}} online",
-    "summaryTruncated": "Showing the first {{n}} summary rows"
+    "summaryTruncated": "Showing the first {{n}} summary rows",
+    "partial": "incomplete",
+    "partialHint": "No answer from: {{names}}. Their connections are not counted"
   },
   "certs": {
     "title": "Relay WEB domains",

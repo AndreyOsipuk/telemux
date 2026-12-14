@@ -1282,6 +1282,25 @@ export interface components {
              */
             last_seen?: string | null;
         };
+        RuntimeSource: {
+            /** @description Юнит systemd без .service: telemt, mtproxy-web, mtproxy-web-alias@ps5-web */
+            name: string;
+            /** @description Процесс принимает WEB (вместе с ним может принимать и MTProto) */
+            web: boolean;
+            /** @description Процесс ответил; false - его подключений в сумме нет */
+            api_ok: boolean;
+            error?: string;
+            connections: number;
+            /** @description Пользователей с подключениями в этом процессе */
+            users_online: number;
+        };
+        /** @description Счётчики трафика free_<id> дополнительного процесса; нужен observed_at */
+        RuntimeTraffic: {
+            source: string;
+            /** @description Запуск процесса - сменился, счётчики начались заново */
+            generation: string;
+            users: components["schemas"]["RuntimeUser"][];
+        };
         RuntimeTelemt: {
             /** @description `telemt --version`; пусто - бинарь не найден */
             version: string;
@@ -1302,6 +1321,8 @@ export interface components {
             max_tcp_conns_median?: number;
             /** @description Только в отчёте агента; в ответах мастера не отдаётся */
             users?: components["schemas"]["RuntimeUser"][];
+            /** @description Процессы, из которых сложены подключения; нет поля - старый агент, он читал только основной процесс */
+            sources?: components["schemas"]["RuntimeSource"][];
         };
         RuntimeMtg: {
             version: string;
@@ -1310,6 +1331,8 @@ export interface components {
             connections_total: number;
             /** @description Только в отчёте агента; в ответах мастера не отдаётся */
             users?: components["schemas"]["RuntimeUser"][];
+            /** @description Процессы, из которых сложены подключения; нет поля - старый агент, он читал только основной процесс */
+            sources?: components["schemas"]["RuntimeSource"][];
         };
         /** @enum {string} */
         LogErrorKind: "limit" | "handshake" | "auth" | "timeout" | "other";
@@ -1353,6 +1376,7 @@ export interface components {
             telemt?: components["schemas"]["RuntimeTelemt"] | null;
             /** @description null - на машине нет mtg */
             mtg?: components["schemas"]["RuntimeMtg"] | null;
+            extra_traffic?: components["schemas"]["RuntimeTraffic"][];
             /** @description Счётчики журнала telemt за период с прошлого отчёта; null - нет telemt или журнал не прочитан */
             log_errors?: {
                 /** Format: date-time */
@@ -1417,6 +1441,8 @@ export interface components {
             api_ok: boolean;
             /** @description Ошибка продукта из последнего снимка; нет поля - ошибок не было */
             error?: string;
+            /** @description Процессы, из которых сложены подключения; нет поля - старый агент, он читал только основной процесс */
+            sources?: components["schemas"]["RuntimeSource"][];
         };
         UserConnections: {
             key: string;

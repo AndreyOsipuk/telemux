@@ -18,6 +18,8 @@ const (
 	ProductTelemt       = "telemt"
 	ProductMtg          = "mtg"
 	ProductMtgSecondary = "mtg_secondary"
+	// productExtraPrefix - трафик дополнительного процесса: extra:<юнит>.
+	productExtraPrefix = "extra:"
 )
 
 // Виды ошибок журнала telemt (правила - как у команды /logs бота).
@@ -61,6 +63,27 @@ type RuntimeTelemt struct {
 	TLSDomain         string        `json:"tls_domain"`
 	MaxTCPConnsMedian int           `json:"max_tcp_conns_median"`
 	Users             []RuntimeUser `json:"users,omitempty"`
+	// Sources - процессы, из которых сложены подключения; нет поля - старый агент, он
+	// читал только основной процесс, и число неполное.
+	Sources []RuntimeSource `json:"sources,omitempty"`
+}
+
+// RuntimeSource - один процесс прокси машины (основной, WEB, вход через релей).
+type RuntimeSource struct {
+	Name        string `json:"name"` // юнит systemd без .service
+	Web         bool   `json:"web"`  // процесс принимает WEB (вместе с ним может и MTProto)
+	APIOK       bool   `json:"api_ok"`
+	Error       string `json:"error,omitempty"`
+	Connections int64  `json:"connections"`
+	Users       int    `json:"users_online"`
+}
+
+// RuntimeTraffic - счётчики трафика free_<id> дополнительного процесса. Отдельно от
+// основного: у каждого процесса свой счётчик и своё поколение.
+type RuntimeTraffic struct {
+	Source     string        `json:"source"`
+	Generation string        `json:"generation"`
+	Users      []RuntimeUser `json:"users"`
 }
 
 // RuntimeMtg - состояние mtg-multi на машине.
@@ -71,6 +94,8 @@ type RuntimeMtg struct {
 	Error             string        `json:"error"`
 	ConnectionsTotal  int64         `json:"connections_total"`
 	Users             []RuntimeUser `json:"users,omitempty"`
+	// Sources - как у telemt.
+	Sources []RuntimeSource `json:"sources,omitempty"`
 }
 
 // LogErrorItem - сколько раз ошибка вида kind встретилась у пользователя key
@@ -122,13 +147,15 @@ func (b *BridgeSummary) RelayLastSeen(code string) *time.Time {
 // на машине нет этого продукта. bridge - только у выхода с мостом (агенту задан
 // адрес моста); у остальных поля в JSON нет.
 type RuntimeReport struct {
-	ObservedAt   *time.Time        `json:"observed_at,omitempty"`
-	Target       string            `json:"target"`
-	AgentVersion string            `json:"agent_version"`
-	Host         *RuntimeHost      `json:"host"`
-	Telemt       *RuntimeTelemt    `json:"telemt"`
-	Mtg          *RuntimeMtg       `json:"mtg"`
-	MtgSecondary *RuntimeMtg       `json:"mtg_secondary,omitempty"`
+	ObservedAt   *time.Time     `json:"observed_at,omitempty"`
+	Target       string         `json:"target"`
+	AgentVersion string         `json:"agent_version"`
+	Host         *RuntimeHost   `json:"host"`
+	Telemt       *RuntimeTelemt `json:"telemt"`
+	Mtg          *RuntimeMtg    `json:"mtg"`
+	MtgSecondary *RuntimeMtg    `json:"mtg_secondary,omitempty"`
+	// ExtraTraffic - трафик free_<id> дополнительных процессов (WEB и другие mtproxy-*).
+	ExtraTraffic []RuntimeTraffic  `json:"extra_traffic,omitempty"`
 	LogErrors    *RuntimeLogErrors `json:"log_errors"`
 	Bridge       *BridgeSummary    `json:"bridge,omitempty"`
 	// Probes - результаты проб выхода (R10.2): входы своих релеев и Telegram. Нет
@@ -144,7 +171,24 @@ func (s *Store) CheckRuntimeSchema(ctx context.Context) error {
 	if err := s.checkTables(ctx, RuntimeTables, "migrations/0007_agent_runtime.sql"); err != nil {
 		return err
 	}
-	return s.checkTables(ctx, []string{"runtime_traffic_counters", "runtime_traffic_deltas"}, "migrations/0016_runtime_traffic.sql")
+	if err := s.checkTables(ctx, []string{"runtime_traffic_counters", "runtime_traffic_deltas"}, "migrations/0016_runtime_traffic.sql"); err != nil {
+		return err
+	}
+	// Без 0019 запись трафика WEB-процесса откатывала бы весь снимок машины.
+	var ready int
+	if err := s.pool.QueryRow(ctx, `
+		SELECT count(*) FROM pg_constraint c
+		  JOIN pg_class r ON r.oid = c.conrelid
+		  JOIN pg_namespace n ON n.oid = r.relnamespace
+		 WHERE n.nspname = current_schema()
+		   AND c.conname IN ('runtime_traffic_counters_product_check', 'runtime_traffic_deltas_product_check')
+		   AND position($1 IN pg_get_constraintdef(c.oid)) > 0`, productExtraPrefix).Scan(&ready); err != nil {
+		return fmt.Errorf("проверка схемы: %w", err)
+	}
+	if ready != 2 {
+		return errors.New("учёт трафика не принимает дополнительные процессы: примените migrations/0019_runtime_extra_traffic.sql до запуска мастера")
+	}
+	return nil
 }
 
 // checkTables - есть ли в текущей схеме все таблицы tables; нет - ошибка с
@@ -264,6 +308,13 @@ func (s *Store) RecordRuntime(ctx context.Context, rep RuntimeReport) error {
 				if err := recordTraffic(ctx, tx, rep.Target, source.product, m.TrafficGeneration, *rep.ObservedAt, m.Users); err != nil {
 					return err
 				}
+			}
+		}
+	}
+	if rep.ObservedAt != nil {
+		for _, x := range rep.ExtraTraffic {
+			if err := recordTraffic(ctx, tx, rep.Target, productExtraPrefix+x.Source, x.Generation, *rep.ObservedAt, x.Users); err != nil {
+				return err
 			}
 		}
 	}
@@ -426,6 +477,9 @@ type ConnSummary struct {
 	Stale            bool      `json:"stale"`
 	APIOK            bool      `json:"api_ok"`
 	Error            string    `json:"error,omitempty"`
+	// Sources - процессы, из которых сложены числа. Нет поля - старый агент, он читал
+	// только основной процесс.
+	Sources []RuntimeSource `json:"sources,omitempty"`
 }
 
 // summarySQL - строка на машину и продукт, у которых есть снимок.
@@ -449,7 +503,7 @@ func (s *Store) ConnectionsSummary(ctx context.Context, limit, offset int) ([]Co
 		                    WHERE c.target = r.target AND c.product = p.product) END,
 		        (SELECT count(*) FROM runtime_user_conns c
 		          WHERE c.target = r.target AND c.product = p.product AND c.connections > 0),
-		        r.seen_at, p.api_ok, COALESCE(p.doc->>'error', '')`+summarySQL+`
+		        r.seen_at, p.api_ok, COALESCE(p.doc->>'error', ''), p.doc->'sources'`+summarySQL+`
 		  ORDER BY r.target, p.product
 		  LIMIT $1 OFFSET $2`, limit, offset)
 	if err != nil {
@@ -459,7 +513,7 @@ func (s *Store) ConnectionsSummary(ctx context.Context, limit, offset int) ([]Co
 	out := []ConnSummary{}
 	for rows.Next() {
 		var c ConnSummary
-		if err := rows.Scan(&c.Machine, &c.Product, &c.ConnectionsTotal, &c.UsersOnline, &c.SeenAt, &c.APIOK, &c.Error); err != nil {
+		if err := rows.Scan(&c.Machine, &c.Product, &c.ConnectionsTotal, &c.UsersOnline, &c.SeenAt, &c.APIOK, &c.Error, &c.Sources); err != nil {
 			return nil, 0, fmt.Errorf("scan summary: %w", err)
 		}
 		out = append(out, c)

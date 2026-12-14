@@ -213,7 +213,7 @@ API для бота (Bearer `TELEMUX_BOT_TOKEN` или сессия панели
 | `GET` | `/api/v1/machines/{code}/runtime` | последний runtime-снимок машины: нагрузка, telemt, mtg (без списков пользователей), `stale` |
 | `GET` | `/api/v1/connections?machine=&product=&min_connections=&user=&limit=&offset=` | подключения пользователей по последним снимкам, порядок machine, product, key; `user` - префикс ключа пользователя (`%` и `_` - обычные символы) |
 | `GET` | `/api/v1/connections/by-user?user=a&user=b` | для каждого `user` (1-100) - сумма подключений по всем машинам, число машин с подключениями, `online`; один запрос к базе, порядок ответа - как в запросе |
-| `GET` | `/api/v1/connections/summary?limit=&offset=` | по машине и продукту: `connections_total`, `users_online`, `stale`, `api_ok`, `error`; строка есть и при `api_ok=false` (данные - последнего удачного снимка или 0) |
+| `GET` | `/api/v1/connections/summary?limit=&offset=` | по машине и продукту: `connections_total`, `users_online`, `stale`, `api_ok`, `error`, `sources` (все процессы прокси машины); строка есть и при `api_ok=false` (данные - последнего удачного снимка или 0) |
 | `GET` | `/api/v1/log-errors?since=&machine=&limit=&offset=` | ошибки журнала telemt за окно (`since` обязателен, не раньше 24 ч назад), порядок count по убыванию |
 | `GET` | `/api/v1/pairs?limit=&offset=` | пары флота: релей и его выходы, у каждой машины желаемые ревизии и сводный статус; у выхода - `relay_status` (`ok`, `relay_silent`, `exit_down`) и `relay_last_seen`, у пары - `relay_down`, `foreign_bridge` и `status` (`ok`, `down`, `no_exit`), см. «Релей через свою ноду»; машины вне пар - в псевдо-паре `relay: null` в конце |
 | `GET` | `/api/v1/drift?threshold=&limit=&offset=` | расхождения применённого с желаемым дольше порога (`threshold` 0-86400 с, по умолчанию 600): `behind`, `failed`, `silent` |
@@ -350,8 +350,17 @@ telemux machines        # код, вид, когда отчитывался аг
   `client_ack`, `tls_domain`), медиана лимитов подключений и счётчики трафика из `/metrics`;
 - **mtg** (если ведётся `config.toml` mtg) - версия и `/stats` (подключения, трафик,
   `last_seen`, `active_ips`; у старых сборок адресов нет - пустой список);
+- **остальные процессы прокси** (WEB, входы через релей) - все работающие юниты
+  `mtproxy-*.service`, которые запускают telemt или mtg. Список агент берёт у systemd, адрес
+  API и метрик - из конфига процесса (`api-bind-to` у mtg, `[server.api] listen` и
+  `[server] metrics_listen` у telemt), только локальный. Настраивать ничего не нужно: новый
+  процесс начинает считаться сам. Подключения складываются с основным процессом того же
+  продукта, человек в двух процессах - одна строка. Что из чего сложено - в `sources`
+  (`name`, `web`, `api_ok`, `error`, `connections`, `users_online`); процесс не ответил -
+  его источник с `api_ok: false`, остальные числа на месте. `web: true` - процесс принимает
+  WEB; в нём же могут быть и MTProto-входы через релей, раздельного счёта прокси не даёт;
 - **log_errors** - счётчики ошибок журнала telemt (`journalctl -u <unit>`) по
-  пользователю (`user=<key>`) и виду (`limit`, `handshake`, `auth`, `timeout`, `other`)
+  пользователю (`user=<key>` или `User <key> exceeded connection limit`) и виду (`limit`, `handshake`, `auth`, `timeout`, `other`)
   за период с конца последнего принятого мастером отчёта (не дальше часа назад);
   журнал читается построчно, сбой `journalctl` - предупреждение в логе агента и
   строка в `telemt.error`;
@@ -380,6 +389,13 @@ Telemt API. Для ключа `free_` агент передаёт нулевой
 агент читает второй процесс и заполняет отдельный блок `mtg_secondary` с теми
 же полями. Поколение, счётчики и статус доступности каждого процесса передаются
 отдельно, в том числе когда один ключ есть в обоих процессах.
+
+Трафик ключей `free_` остальных процессов идёт в `extra_traffic` (`source`, `generation`,
+`users`) и входит в расход `GET /api/v1/usage`. На `complete` эти процессы не влияют: не
+ответили - расход догонит следующий отчёт. В базе их строки - с `product = 'extra:<юнит>'`.
+Порядок выкатки: миграция `migrations/0019_runtime_extra_traffic.sql` от роли мастера (мастер
+без неё не запускается) -> мастер (и реплики) -> агенты. Старый мастер лишние поля пропускает,
+старый агент работает как раньше, но без `sources` и без WEB.
 
 При лимите числа строк агент сохраняет все `traffic_sample` и сокращает обычные
 строки. При лимите тела агент убирает IP, затем обычные строки с меньшим числом
