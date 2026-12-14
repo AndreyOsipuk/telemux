@@ -81,7 +81,7 @@ func (s *Server) reportHeartbeat(ctx context.Context) {
 	if s.deps.ClusterSecret != "" {
 		req.Header.Set("Authorization", "Bearer "+s.deps.ClusterSecret)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := s.clusterHTTP.Do(req)
 	if err != nil {
 		s.deps.Log.Error("heartbeat: POST мастеру", "err", err)
 		return
@@ -91,6 +91,9 @@ func (s *Server) reportHeartbeat(ctx context.Context) {
 		s.deps.Log.Error("heartbeat: мастер вернул", "code", resp.StatusCode)
 	}
 }
+
+// maxHeartbeatBody - предел тела heartbeat ноды.
+const maxHeartbeatBody = 64 << 10
 
 func (s *Server) routesCluster() {
 	// Список нод — для веб-морды (за панель-авторизацией).
@@ -110,7 +113,10 @@ func (s *Server) routesCluster() {
 			return
 		}
 		var n store.Node
-		if err := json.NewDecoder(r.Body).Decode(&n); err != nil || n.Code == "" {
+		if !s.decodeBody(w, r, maxHeartbeatBody, &n, "heartbeat ({code, ...})") {
+			return
+		}
+		if n.Code == "" {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("нужен JSON с непустым code"), s.deps.Log)
 			return
 		}
@@ -148,8 +154,7 @@ func (s *Server) routesCluster() {
 				MaxTCPConns  *int       `json:"max_tcp_conns"`
 			} `json:"users"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("нужен JSON {users:[...]}"), s.deps.Log)
+		if !s.decodeBody(w, r, maxUsersBody, &body, "{users:[...]}") {
 			return
 		}
 		rows := make([]store.ImportRow, 0, len(body.Users))
