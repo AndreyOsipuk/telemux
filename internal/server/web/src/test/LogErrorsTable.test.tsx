@@ -52,6 +52,8 @@ describe('LogErrorsTable', () => {
     renderWithProviders(<LogErrorsTable />);
 
     await screen.findByText('alice');
+    // Вне «Обзора» (карточка машины) пояснение «за 24 часа» остаётся.
+    expect(screen.getByText(ru.logErrors.window)).toBeInTheDocument();
     const rows = screen.getAllByRole('row').filter((r) => r.getAttribute('data-row-key'));
     expect(rows.map((r) => r.getAttribute('data-row-key'))).toEqual(['ps2/alice/limit', 'ps4/bob/timeout', 'ps2/-', 'ps4/-']);
     const ps2 = rows[2];

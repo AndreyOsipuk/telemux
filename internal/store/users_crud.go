@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -90,22 +91,121 @@ func (s *Store) SetEnabled(ctx context.Context, username string, enabled bool) (
 	return tag.RowsAffected() == 1, nil
 }
 
-// ListUsersPage возвращает страницу юзеров + общее число (для UI-пагинатора).
-// limit зажимается в [1,100], offset >= 0 (правила проекта по list-эндпоинтам).
-func (s *Store) ListUsersPage(ctx context.Context, limit, offset int) ([]User, int, error) {
+// UserStatusFilter - фильтр списка по состоянию пользователя. Состояния не
+// пересекаются: выключенный - disabled при любом сроке, истёкший - включённый со
+// сроком не позже сейчас, активный - включённый бессрочный или со сроком впереди.
+type UserStatusFilter string
+
+const (
+	UserStatusAny      UserStatusFilter = ""
+	UserStatusActive   UserStatusFilter = "active"
+	UserStatusExpired  UserStatusFilter = "expired"
+	UserStatusDisabled UserStatusFilter = "disabled"
+)
+
+// ErrBadUserFilter - неизвестный статус или сортировка в фильтре списка (ошибка клиента, 400).
+var ErrBadUserFilter = errors.New("неверный фильтр списка пользователей")
+
+// UserListFilter - необязательные условия списка пользователей.
+// Q - подстрока логина без учёта регистра; Sort - поле (username, expiration_at,
+// created_at), с "-" впереди - по убыванию; пусто - новые сверху.
+type UserListFilter struct {
+	Q      string
+	Status UserStatusFilter
+	Sort   string
+}
+
+// userSortColumns - белый список полей сортировки: в SQL попадает только отсюда.
+var userSortColumns = map[string]string{
+	"username":      "username",
+	"expiration_at": "expiration_at",
+	"created_at":    "created_at",
+}
+
+// userOrderBy строит ORDER BY по полю сортировки; неизвестное поле - ErrBadUserFilter.
+// Логин - вторичный ключ, чтобы порядок страниц был устойчивым. Бессрочные
+// (expiration_at NULL) по умолчанию PostgreSQL: в конце по возрастанию, в начале по убыванию.
+func userOrderBy(sort string) (string, error) {
+	if sort == "" {
+		return "created_at DESC, username", nil
+	}
+	dir := "ASC"
+	field := sort
+	if strings.HasPrefix(sort, "-") {
+		dir, field = "DESC", sort[1:]
+	}
+	col, ok := userSortColumns[field]
+	if !ok {
+		return "", fmt.Errorf("%w: sort - одно из username, expiration_at, created_at (с «-» - по убыванию), получено %q", ErrBadUserFilter, sort)
+	}
+	if col == "username" {
+		return "username " + dir, nil
+	}
+	return col + " " + dir + ", username", nil
+}
+
+// Validate проверяет статус и сортировку (до похода в базу).
+func (f UserListFilter) Validate() error {
+	switch f.Status {
+	case UserStatusAny, UserStatusActive, UserStatusExpired, UserStatusDisabled:
+	default:
+		return fmt.Errorf("%w: status - одно из active, expired, disabled, получено %q", ErrBadUserFilter, f.Status)
+	}
+	_, err := userOrderBy(f.Sort)
+	return err
+}
+
+// escapeLike экранирует спецсимволы LIKE (\, %, _): поиск идёт по буквальной подстроке.
+func escapeLike(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+}
+
+// userWhere собирает WHERE по фильтру; значения - только через параметры.
+func userWhere(f UserListFilter) (string, []any) {
+	var conds []string
+	var args []any
+	if q := strings.TrimSpace(f.Q); q != "" {
+		args = append(args, escapeLike(q))
+		conds = append(conds, fmt.Sprintf(`username ILIKE '%%' || $%d::text || '%%' ESCAPE '\'`, len(args)))
+	}
+	switch f.Status {
+	case UserStatusActive:
+		conds = append(conds, `enabled AND (expiration_at IS NULL OR expiration_at > now())`)
+	case UserStatusExpired:
+		conds = append(conds, `enabled AND expiration_at <= now()`)
+	case UserStatusDisabled:
+		conds = append(conds, `NOT enabled`)
+	}
+	if len(conds) == 0 {
+		return "", args
+	}
+	return " WHERE " + strings.Join(conds, " AND "), args
+}
+
+// ListUsersPage возвращает страницу юзеров по фильтру + общее число с учётом
+// фильтра (для UI-пагинатора). limit зажимается в [1,100], offset >= 0
+// (правила проекта по list-эндпоинтам). Неверный фильтр - ErrBadUserFilter.
+func (s *Store) ListUsersPage(ctx context.Context, f UserListFilter, limit, offset int) ([]User, int, error) {
+	if err := f.Validate(); err != nil {
+		return nil, 0, err
+	}
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
 	if offset < 0 {
 		offset = 0
 	}
+	order, _ := userOrderBy(f.Sort)
+	where, args := userWhere(f)
 	var total int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM users`).Scan(&total); err != nil {
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM users`+where, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count users: %w", err)
 	}
+	n := len(args)
+	args = append(args, limit, offset)
 	rows, err := s.pool.Query(ctx,
-		`SELECT username, secret, expiration_at, max_tcp_conns, enabled, created_at
-		   FROM users ORDER BY created_at DESC, username LIMIT $1 OFFSET $2`, limit, offset)
+		fmt.Sprintf(`SELECT username, secret, expiration_at, max_tcp_conns, enabled, created_at
+		   FROM users%s ORDER BY %s LIMIT $%d OFFSET $%d`, where, order, n+1, n+2), args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list users: %w", err)
 	}

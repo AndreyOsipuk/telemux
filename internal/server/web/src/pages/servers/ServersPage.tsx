@@ -2,11 +2,12 @@
 // рубежом, точки входа, живые цифры по машинам сервера. Аналог «Входов» 3x-ui.
 // Описание пока справочное: бот берёт серверы из своей базы до переключения
 // (SERVERS_FROM_BOT) - новый сервер заводится в боте, кнопка «Добавить» выключена.
+// Фильтры движка и состояния - в адресе страницы.
 
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Alert, App, Button, Card, Popconfirm, Select, Space, Table, Tag, Tooltip, Typography } from 'antd';
+import { App, Button, Card, Popconfirm, Select, Space, Table, Tag, Tooltip, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 
@@ -14,9 +15,11 @@ import { describeError } from '@/api/errors';
 import { useDeleteServer, useIsMaster, useServers } from '@/api/queries';
 import type { Server, ServerEndpoint, ServerEngine, ServerFilter, ServerMachineLive, ServerState } from '@/api/types';
 import ErrorAlert from '@/components/ErrorAlert';
+import HintBanner from '@/components/HintBanner';
 import { StatusDot } from '@/components/StatusDot';
 import { usePaging } from '@/hooks/usePaging';
 import { secondsSince, useNow, useRelativeTime } from '@/hooks/useRelativeTime';
+import { oneOf, useUrlParams } from '@/hooks/useUrlParams';
 import ServerForm, { PROTOCOL_COLOR } from './ServerForm';
 import { productName } from '@/utils/format';
 import './ServersPage.css';
@@ -43,29 +46,33 @@ export function StateTag({ state }: { state: ServerState }) {
   );
 }
 
-// Точка входа одной строкой: протокол, путь (через релей или напрямую) и порт - порт
-// различает две dd-точки (основной и альтернативный порт), подпись бота - в подсказке.
-export function EndpointLine({ ep }: { ep: ServerEndpoint }) {
+// Точка входа компактным чипом «ee :8441» (у web порта нет): порт различает две
+// dd-точки (основной и альтернативный порт); путь (через релей или напрямую), хост,
+// домен и подпись бота - в подсказке.
+export function EndpointChip({ ep }: { ep: ServerEndpoint }) {
   const { t } = useTranslation();
   const tip = (
     <div>
       <div className="mono">{ep.protocol === 'web' ? ep.host : `${ep.host}:${ep.port}`}</div>
+      <div>{ep.via_relay ? t('servers.endpoint.viaRelayShort') : t('servers.endpoint.direct')}</div>
       {ep.protocol === 'ee' && ep.tls_domain && <div>{t('servers.endpoint.tlsDomainShort', { domain: ep.tls_domain })}</div>}
       {ep.label && <div>{ep.label}</div>}
     </div>
   );
   return (
     <Tooltip title={tip}>
-      <div className="endpoint-line" data-endpoint={ep.protocol} data-enabled={ep.enabled}>
-        <Tag color={PROTOCOL_COLOR[ep.protocol]}>{ep.protocol}</Tag>
-        <span>{ep.via_relay ? t('servers.endpoint.viaRelayShort') : t('servers.endpoint.direct')}</span>
+      <span className="endpoint-chip" data-endpoint={ep.protocol} data-enabled={ep.enabled} data-direct={!ep.via_relay || undefined}>
+        <Tag color={PROTOCOL_COLOR[ep.protocol]} className="endpoint-proto">
+          {ep.protocol}
+        </Tag>
         {ep.protocol !== 'web' && <span className="mono endpoint-port">:{ep.port}</span>}
-      </div>
+      </span>
     </Tooltip>
   );
 }
 
-// Включённые точки - строками; выключенные - одной серой строкой с перечнем в подсказке.
+// Включённые точки - чипами через «·» (переносятся, обычно 1-2 строки); выключенные -
+// одним серым счётчиком с перечнем в подсказке.
 function EndpointsCell({ s }: { s: Server }) {
   const { t } = useTranslation();
   const sorted = [...s.endpoints].sort((a, b) => a.sort_order - b.sort_order);
@@ -73,9 +80,16 @@ function EndpointsCell({ s }: { s: Server }) {
   const off = sorted.filter((e) => !e.enabled);
   if (sorted.length === 0) return <Typography.Text type="secondary">-</Typography.Text>;
   return (
-    <div data-testid={`endpoints-${s.no}`}>
+    <div className="endpoint-chips" data-testid={`endpoints-${s.no}`}>
       {on.map((ep, i) => (
-        <EndpointLine key={ep.id ?? `on-${i}`} ep={ep} />
+        <span key={ep.id ?? `on-${i}`} className="endpoint-item">
+          {i > 0 && (
+            <span className="endpoint-sep" aria-hidden>
+              ·
+            </span>
+          )}
+          <EndpointChip ep={ep} />
+        </span>
       ))}
       {off.length > 0 && (
         <Tooltip
@@ -159,7 +173,11 @@ function LiveCell({ s, now }: { s: Server; now: number }) {
 
 // Кто публикует конфиги и сошлась ли сборка telemux с текущими (ADR 0006). Ресурс,
 // не назначенный машине (конфиг кладёт бот, релей только пересылает), расхождением
-// не считается: статус считает бэкенд (render.status).
+// не считается: статус считает бэкенд (render.status). Расхождение подсвечивается
+// оранжевым, только когда конфиги публикует telemux: пока публикует бот, сборка
+// telemux - черновик, и расхождение ожидаемо (серый тег, пояснение в подсказке).
+export const differsAlarm = (src: Server['config_source'] | undefined) => (src ?? 'bot') === 'telemux';
+
 export function ConfigCell({ s }: { s: Server }) {
   const { t } = useTranslation();
   const src = s.config_source ?? 'bot';
@@ -173,9 +191,22 @@ export function ConfigCell({ s }: { s: Server }) {
         </Tag>
       );
     } else if (r.status === 'differs') {
+      const alarm = differsAlarm(src);
+      const hint = t('servers.configDiffersHint', { rows: r.rows - r.not_assigned, errors: r.errors });
       status = (
-        <Tooltip title={t('servers.configDiffersHint', { rows: r.rows - r.not_assigned, errors: r.errors })}>
-          <Tag color="warning" data-render-status="differs">
+        <Tooltip
+          title={
+            alarm ? (
+              hint
+            ) : (
+              <>
+                <div>{t('servers.configDiffersBotHint')}</div>
+                <div>{hint}</div>
+              </>
+            )
+          }
+        >
+          <Tag color={alarm ? 'warning' : 'default'} data-render-status="differs" data-alarm={alarm}>
             {t('render.differsShort')}
           </Tag>
         </Tooltip>
@@ -208,7 +239,12 @@ export default function ServersPage({ fromBot = SERVERS_FROM_BOT }: { fromBot?: 
   const isMaster = useIsMaster();
   const now = useNow();
   const paging = usePaging(20);
-  const [filter, setFilter] = useState<ServerFilter>({});
+  const url = useUrlParams();
+  const { get: urlGet } = url;
+  const filter: ServerFilter = useMemo(
+    () => ({ engine: oneOf(urlGet('engine'), ENGINES), state: oneOf(urlGet('state'), STATES) }),
+    [urlGet],
+  );
   const [formState, setFormState] = useState<FormState>(null);
   const servers = useServers(filter, paging.pageSize, paging.offset);
   const remove = useDeleteServer();
@@ -218,7 +254,7 @@ export default function ServersPage({ fromBot = SERVERS_FROM_BOT }: { fromBot?: 
   useEffect(() => syncTotal(total), [syncTotal, total]);
 
   const setF = (next: ServerFilter) => {
-    setFilter(next);
+    url.set({ engine: next.engine, state: next.state });
     paging.reset();
   };
 
@@ -244,7 +280,7 @@ export default function ServersPage({ fromBot = SERVERS_FROM_BOT }: { fromBot?: 
       {
         title: t('servers.endpoints'),
         key: 'endpoints',
-        width: 210,
+        width: 190,
         render: (_v, s) => <EndpointsCell s={s} />,
       },
       {
@@ -330,7 +366,7 @@ export default function ServersPage({ fromBot = SERVERS_FROM_BOT }: { fromBot?: 
           </Tooltip>
         </Space>
       </div>
-      {fromBot && <Alert type="info" showIcon style={{ marginBottom: 16 }} title={t('servers.referenceOnly')} />}
+      {fromBot && <HintBanner storageKey="servers" title={t('servers.referenceOnly')} />}
       {servers.isError && <ErrorAlert error={servers.error} onRetry={() => servers.refetch()} />}
       <Card>
         <Space wrap style={{ marginBottom: 16 }}>

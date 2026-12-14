@@ -1,15 +1,32 @@
-/* Точки входа в списке серверов: строка на точку. */
-.endpoint-line {
+/* Точки входа в списке серверов: компактные чипы «ee :8441 · dd :443 · web» с переносом. */
+.endpoint-chips {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-  line-height: 24px;
+  column-gap: 4px;
+  row-gap: 2px;
+  line-height: 22px;
 }
-.endpoint-line .ant-tag {
+.endpoint-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.endpoint-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  white-space: nowrap;
+}
+.endpoint-chip .endpoint-proto {
   margin-inline-end: 0;
-  min-width: 36px;
-  text-align: center;
+  padding-inline: 4px;
+  font-size: 12px;
+  line-height: 18px;
+}
+.endpoint-sep {
+  opacity: 0.45;
 }
 .endpoint-port {
   opacity: 0.65;

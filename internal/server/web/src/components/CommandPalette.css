@@ -1,0 +1,131 @@
+/* Палитра команд и шпаргалка горячих клавиш. */
+
+.command-palette .ant-modal-container,
+.command-palette .ant-modal-content {
+  padding: 0;
+  overflow: hidden;
+}
+
+.palette-input {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--ant-color-border-secondary);
+  border-radius: 0;
+}
+
+.palette-list {
+  max-height: min(60vh, 420px);
+  overflow-y: auto;
+  padding: 4px 0;
+}
+
+.palette-group {
+  padding: 8px 16px 4px;
+  color: var(--ant-color-text-tertiary);
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.palette-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 6px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  color: var(--ant-color-text);
+}
+
+.palette-item.is-active {
+  background-color: color-mix(in srgb, var(--ant-color-primary) 14%, transparent);
+}
+
+.palette-icon {
+  display: inline-flex;
+  justify-content: center;
+  width: 18px;
+  flex-shrink: 0;
+  color: var(--ant-color-text-secondary);
+}
+
+.palette-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.palette-sub {
+  margin-left: auto;
+  flex-shrink: 0;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+}
+
+.palette-mark {
+  padding: 0;
+  background: color-mix(in srgb, var(--ant-color-warning) 35%, transparent);
+  color: inherit;
+  border-radius: 2px;
+}
+
+.palette-empty {
+  padding: 24px 16px;
+  text-align: center;
+  color: var(--ant-color-text-secondary);
+}
+
+.palette-hint {
+  padding: 8px 16px;
+  border-top: 1px solid var(--ant-color-border-secondary);
+  color: var(--ant-color-text-tertiary);
+  font-size: 12px;
+}
+
+.palette-kbd {
+  display: inline-block;
+  min-width: 22px;
+  padding: 1px 6px;
+  border: 1px solid var(--ant-color-border);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--ant-color-fill-quaternary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 18px;
+  text-align: center;
+}
+
+.palette-then {
+  color: var(--ant-color-text-tertiary);
+  font-size: 12px;
+}
+
+.hotkeys-list {
+  margin: 0;
+}
+
+.hotkeys-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--ant-color-border-secondary);
+}
+
+.hotkeys-row:last-child {
+  border-bottom: none;
+}
+
+.hotkeys-row dt {
+  flex-shrink: 0;
+}
+
+.hotkeys-row dd {
+  margin: 0;
+  color: var(--ant-color-text-secondary);
+  text-align: right;
+}

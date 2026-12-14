@@ -403,21 +403,28 @@ describe('Добавить машину: ошибки', () => {
 });
 
 describe('Команда установки для существующей машины', () => {
-  const join = (code: string) => ru.join.actionOf.replace('{{code}}', code);
+  const more = (code: string) => ru.machine.moreActions.replace('{{code}}', code);
+  // «Команда установки» - пункт меню «⋯» в строке машины.
+  const joinItem = async (user: ReturnType<typeof userEvent.setup>, code: string) => {
+    await user.click(await screen.findByRole('button', { name: more(code) }));
+    return screen.findByRole('menuitem', { name: new RegExp(ru.join.action) });
+  };
 
-  it('из «Машин флота»: предупреждение, новая команда, прежняя сгорела', async () => {
+  it('из меню «⋯» в «Машинах»: предупреждение, новая команда, прежняя сгорела', async () => {
     const fn = mockFetch(
       backend({
         machines: [machine('exit-silent', { seen_at: null, observed: [] }), machine('relay-a', { kind: 'relay' })],
       }),
     );
     const user = userEvent.setup();
-    renderWithProviders(<NodesPage />);
+    const { queryClient } = renderWithProviders(<NodesPage />);
+    await waitFor(() => expect(queryClient.getQueryData(qk.role)).toBeDefined());
 
-    const btn = await screen.findByRole('button', { name: join('exit-silent') });
-    await waitFor(() => expect(btn).toBeEnabled());
-    await user.click(btn);
+    const item = await joinItem(user, 'exit-silent');
+    expect(item).not.toHaveAttribute('aria-disabled', 'true');
+    await user.click(item);
     const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(ru.join.titleOf.replace('{{code}}', 'exit-silent'))).toBeInTheDocument();
     expect(within(dialog).getByText(ru.join.renewWarning)).toBeInTheDocument();
     expect(within(dialog).queryByText(ru.join.hasAgentNote)).not.toBeInTheDocument();
     expect(posts(fn, '/api/v1/targets/exit-silent/join')).toHaveLength(0);
@@ -429,12 +436,15 @@ describe('Команда установки для существующей ма
     expect(posts(fn, '/api/v1/targets/exit-silent/join')).toHaveLength(1);
   });
 
-  it('у реплики действие выключено', async () => {
+  it('у реплики пункт меню выключен', async () => {
     mockFetch(backend({ master: false, machines: [machine('exit-1')] }));
+    const user = userEvent.setup();
     const { queryClient } = renderWithProviders(<NodesPage />);
-
-    const btn = await screen.findByRole('button', { name: join('exit-1') });
     await waitFor(() => expect(queryClient.getQueryData(qk.role)).toBeDefined());
-    expect(btn).toBeDisabled();
+
+    const item = await joinItem(user, 'exit-1');
+    expect(item).toHaveAttribute('aria-disabled', 'true');
+    await user.click(item);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 });

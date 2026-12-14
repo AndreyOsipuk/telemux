@@ -4,13 +4,15 @@
 
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Tag, Tooltip, Typography } from 'antd';
+import { Space, Tag, Tooltip, Typography } from 'antd';
 import type { ColumnType } from 'antd/es/table';
 
 import type { Machine, RuntimeStatus } from '@/api/types';
-import StatusCell from '@/components/StatusDot';
-import { useDuration } from '@/hooks/useRelativeTime';
+import StatusCell, { LevelDot, levelColor } from '@/components/StatusDot';
+import { useDuration, useNow } from '@/hooks/useRelativeTime';
 import { formatPct } from '@/utils/format';
+import { healthText, reasonText, useMachineHealth } from '@/utils/health';
+import type { MachineHealth } from '@/utils/health';
 
 // Пороги подсветки нагрузки, %.
 export const PCT_WARN = 75;
@@ -48,6 +50,50 @@ export function RuntimeStatusCell({ m }: { m: Machine }) {
       </span>
     </Tooltip>
   );
+}
+
+// Итоговый статус (utils/health.ts): точка и короткий текст главной причины, статус
+// агента - мелкой второй строкой, полный список причин - в подсказке.
+export function HealthView({ h, compact = false }: { h: MachineHealth; compact?: boolean }) {
+  const { t } = useTranslation();
+  const duration = useDuration();
+  const now = useNow(30_000);
+  const text = healthText(h, t, duration, now);
+  const alarm = h.reasons.length > 0;
+  // Вторая строка нужна, только когда итог - не сам статус агента.
+  const agent = h.primary && h.primary.kind !== 'silent' && h.primary.kind !== 'no_agent' ? t('health.agent', { status: t(`status.${h.runtime}`) }) : undefined;
+  const tip = alarm ? (
+    <div data-testid="health-reasons">
+      {h.reasons.map((p, i) => (
+        <div key={`${p.kind}-${p.key ?? p.resource ?? i}`}>• {reasonText(p, t)}</div>
+      ))}
+      {agent && <div className="health-tip-agent">{agent}</div>}
+    </div>
+  ) : undefined;
+  return (
+    <Tooltip title={tip}>
+      <div className="health-cell" data-level={h.level} data-kind={h.primary?.kind}>
+        <Space size={6}>
+          <LevelDot level={h.level} alarm={alarm} />
+          <span style={{ color: levelColor(h.level, alarm) }} data-testid="health-text">
+            {text}
+          </span>
+          {h.reasons.length > 1 && <Typography.Text type="secondary" className="health-more">{t('health.more', { count: h.reasons.length - 1 })}</Typography.Text>}
+        </Space>
+        {agent && !compact && <div className="health-agent">{agent}</div>}
+      </div>
+    </Tooltip>
+  );
+}
+
+// Ячейка «Статус» строки машины: итог берёт сама - экраны его не считают.
+export function HealthStatusCell({ m, compact }: { m: Machine; compact?: boolean }) {
+  const h = useMachineHealth(m);
+  if (h.reasons.length === 0) {
+    // Без проблем итог = статус агента; у degraded без проблемы (выключенная машина) - подсказка, что не ответило.
+    return <RuntimeStatusCell m={m} />;
+  }
+  return <HealthView h={h} compact={compact} />;
 }
 
 const dash = <Typography.Text type="secondary">-</Typography.Text>;
@@ -109,8 +155,8 @@ export function useRuntimeColumns(keys: RuntimeColumnKey[], versions: FleetVersi
             <span>{t('runtime.status')}</span>
           </Tooltip>
         ),
-        width: 150,
-        render: (_v, m) => <RuntimeStatusCell m={m} />,
+        width: 190,
+        render: (_v, m) => <HealthStatusCell m={m} />,
       },
       cpu: { key: 'cpu', title: t('runtime.cpu'), width: 80, align: 'right', render: (_v, m) => <PctText value={m.host?.cpu_pct} /> },
       mem: { key: 'mem', title: t('runtime.mem'), width: 90, align: 'right', render: (_v, m) => <PctText value={m.host?.mem_pct} /> },

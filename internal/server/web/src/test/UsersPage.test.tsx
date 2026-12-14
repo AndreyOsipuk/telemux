@@ -1,14 +1,16 @@
-// Тесты экрана «Пользователи»: серверная пагинация, запись только на мастере, понятный 409.
+// Тесты экрана «Пользователи»: серверная пагинация, поиск/фильтр/сортировка в адресе,
+// создание в окне, выключение с подтверждением, запись только на мастере, понятный 409.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import dayjs from 'dayjs';
 
 import type { User } from '@/api/types';
 import ru from '@/i18n/ru.json';
 import UsersPage, { renewedExpiration } from '@/pages/users/UsersPage';
 import { mockFetch, renderWithProviders } from './test-utils';
 
-function makeUser(i: number): User {
+function makeUser(i: number, over: Partial<User> = {}): User {
   return {
     username: `user-${i}`,
     secret: `secret-${i}`,
@@ -16,19 +18,22 @@ function makeUser(i: number): User {
     max_tcp_conns: null,
     enabled: true,
     created_at: '2026-01-01T00:00:00Z',
+    ...over,
   };
 }
 
-// Бэкенд с N пользователями: отдаёт страницу по limit/offset из URL.
-function usersBackend(total: number, role: { role: string; is_master: boolean }) {
-  const all = Array.from({ length: total }, (_, i) => makeUser(i + 1));
+// Бэкенд с N пользователями: отдаёт страницу по limit/offset из URL, q - подстрока логина.
+function usersBackend(total: number, role: { role: string; is_master: boolean }, over: Partial<User> = {}) {
+  const all = Array.from({ length: total }, (_, i) => makeUser(i + 1, over));
   return (url: string, init?: RequestInit) => {
     if (url === '/api/role') return { body: role };
     if (url.startsWith('/api/users') && (init?.method ?? 'GET') === 'GET') {
       const q = new URL(url, 'http://x').searchParams;
       const limit = Number(q.get('limit'));
       const offset = Number(q.get('offset'));
-      return { body: { data: all.slice(offset, offset + limit), paging: { total, limit, offset } } };
+      const needle = (q.get('q') ?? '').toLowerCase();
+      const found = all.filter((u) => u.username.toLowerCase().includes(needle));
+      return { body: { data: found.slice(offset, offset + limit), paging: { total: found.length, limit, offset } } };
     }
     return undefined;
   };
@@ -37,7 +42,24 @@ function usersBackend(total: number, role: { role: string; is_master: boolean })
 const MASTER = { role: 'master', is_master: true };
 const REPLICA = { role: 'replica', is_master: false };
 
-const createButton = () => screen.getByRole('button', { name: new RegExp(ru.users.create) });
+type FetchMock = ReturnType<typeof mockFetch>;
+const listCalls = (fetchFn: FetchMock) =>
+  fetchFn.mock.calls.map(([u]) => String(u)).filter((u) => u.startsWith('/api/users?'));
+const lastList = (fetchFn: FetchMock) => listCalls(fetchFn).at(-1);
+
+const addButton = () => screen.getByRole('button', { name: new RegExp(ru.users.add) });
+
+// Открыть окно создания (кнопка активна только когда роль пришла и это мастер).
+async function openCreate(user: ReturnType<typeof userEvent.setup>) {
+  await waitFor(() => expect(addButton()).toBeEnabled());
+  await user.click(addButton());
+  const dialog = await screen.findByRole('dialog');
+  return {
+    dialog,
+    input: within(dialog).getByLabelText(ru.users.username),
+    submit: () => user.click(within(dialog).getByRole('button', { name: new RegExp(ru.users.create) })),
+  };
+}
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -52,8 +74,30 @@ describe('UsersPage', () => {
     expect(await screen.findByText('user-1')).toBeInTheDocument();
     expect(screen.getByText('user-3')).toBeInTheDocument();
     expect(screen.getByText('Всего 3')).toBeInTheDocument();
-    const userCalls = fetchFn.mock.calls.map(([u]) => String(u)).filter((u) => u.startsWith('/api/users'));
-    expect(userCalls[0]).toBe('/api/users?limit=20&offset=0');
+    expect(listCalls(fetchFn)[0]).toBe('/api/users?limit=20&offset=0');
+  });
+
+  it('колонки «Подключено сейчас» и «Лимит подключений» различимы, пустой лимит - «по умолчанию»', async () => {
+    mockFetch((url, init) => {
+      if (url.startsWith('/api/users?')) {
+        return {
+          body: {
+            data: [makeUser(1, { max_tcp_conns: 7 }), makeUser(2)],
+            paging: { total: 2, limit: 20, offset: 0 },
+          },
+        };
+      }
+      return usersBackend(0, MASTER)(url, init);
+    });
+
+    renderWithProviders(<UsersPage />);
+    const row1 = (await screen.findByText('user-1')).closest('tr') as HTMLElement;
+
+    expect(screen.getByRole('columnheader', { name: ru.users.active })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: ru.users.maxConns })).toBeInTheDocument();
+    expect(within(row1).getByText('7')).toBeInTheDocument();
+    const row2 = screen.getByText('user-2').closest('tr') as HTMLElement;
+    expect(within(row2).getByText(ru.users.maxDefault)).toBeInTheDocument();
   });
 
   it('пустой список - пустая таблица без пагинатора', async () => {
@@ -82,7 +126,7 @@ describe('UsersPage', () => {
     expect(await screen.findByText('user-21')).toBeInTheDocument();
     expect(screen.getByText('user-25')).toBeInTheDocument();
     expect(screen.queryByText('user-1')).not.toBeInTheDocument();
-    expect(fetchFn.mock.calls.map(([u]) => String(u))).toContain('/api/users?limit=20&offset=20');
+    expect(listCalls(fetchFn)).toContain('/api/users?limit=20&offset=20');
   });
 
   it('удалили единственного на последней странице - переход на новую последнюю страницу', async () => {
@@ -122,10 +166,8 @@ describe('UsersPage', () => {
     // total стал 40: страница 3 исчезла, панель сама уходит на 2-ю (offset=20).
     expect(await screen.findByText('user-40')).toBeInTheDocument();
     expect(screen.getByText('user-21')).toBeInTheDocument();
-    const calls = fetchFn.mock.calls.map(([u]) => String(u));
-    expect(calls).toContain('/api/users/user-41');
-    const lastList = calls.filter((u) => u.startsWith('/api/users?')).at(-1);
-    expect(lastList).toBe('/api/users?limit=20&offset=20');
+    expect(fetchFn.mock.calls.map(([u]) => String(u))).toContain('/api/users/user-41');
+    expect(lastList(fetchFn)).toBe('/api/users?limit=20&offset=20');
     expect(screen.queryByRole('button', { name: 'Страница 3' })).not.toBeInTheDocument();
   });
 
@@ -144,36 +186,145 @@ describe('UsersPage', () => {
     expect(screen.getByRole('button', { name: ru.common.retry })).toBeInTheDocument();
   });
 
-  it('на реплике кнопка «Создать», поле ввода и переключатели неактивны', async () => {
+  it('на реплике «Добавить пользователя», переключатели и удаление неактивны', async () => {
     mockFetch(usersBackend(1, REPLICA));
 
     renderWithProviders(<UsersPage />);
     await screen.findByText('user-1');
-    // Роль грузится отдельно - ждём, пока она придёт (поле ввода выключено и по роли).
-    await waitFor(() => expect(screen.getByLabelText(ru.users.username)).toBeDisabled());
+    // Роль грузится отдельно - ждём, пока она придёт.
+    await waitFor(() => expect(screen.getByRole('switch', { name: ru.users.enabled })).toBeDisabled());
 
-    expect(createButton()).toBeDisabled();
-    expect(screen.getByRole('switch', { name: ru.users.enabled })).toBeDisabled();
+    expect(addButton()).toBeDisabled();
     expect(screen.getByRole('button', { name: ru.common.delete })).toBeDisabled();
+    // Поиск и фильтр - чтение, на реплике доступны.
+    expect(screen.getByLabelText(ru.users.searchPlaceholder)).toBeEnabled();
+  });
+});
+
+describe('UsersPage: поиск, фильтр, сортировка, адрес', () => {
+  it('поиск по логину - q в запросе (с задержкой), страница сбрасывается на первую', async () => {
+    const fetchFn = mockFetch(usersBackend(25, MASTER));
+    const user = userEvent.setup();
+
+    renderWithProviders(<UsersPage />, { route: '/?page=2' });
+    expect(await screen.findByText('user-21')).toBeInTheDocument();
+    expect(listCalls(fetchFn)[0]).toBe('/api/users?limit=20&offset=20');
+
+    await user.type(screen.getByLabelText(ru.users.searchPlaceholder), ' User-2 ');
+
+    await waitFor(() => expect(lastList(fetchFn)).toBe('/api/users?limit=20&offset=0&q=User-2'));
+    expect(await screen.findByText('user-2')).toBeInTheDocument();
+    expect(screen.getByText('user-25')).toBeInTheDocument();
+    expect(screen.queryByText('user-1')).not.toBeInTheDocument();
+    // По букве на запрос не шлём: промежуточных q=U, q=Us... нет.
+    expect(listCalls(fetchFn).filter((u) => u.includes('q=')).length).toBe(1);
   });
 
-  it('на мастере «Создать» неактивна, пока логин пуст, и активна после ввода', async () => {
+  it('фильтр статуса - status в запросе; «Все» убирает его', async () => {
+    const fetchFn = mockFetch(usersBackend(2, MASTER));
+    const user = userEvent.setup();
+
+    renderWithProviders(<UsersPage />);
+    await screen.findByText('user-1');
+
+    await user.click(screen.getByText(ru.users.filter.expired));
+    await waitFor(() => expect(lastList(fetchFn)).toBe('/api/users?limit=20&offset=0&status=expired'));
+
+    await user.click(screen.getByText(ru.users.filter.disabled));
+    await waitFor(() => expect(lastList(fetchFn)).toBe('/api/users?limit=20&offset=0&status=disabled'));
+
+    await user.click(screen.getByText(ru.users.filter.all));
+    await waitFor(() => expect(lastList(fetchFn)).toBe('/api/users?limit=20&offset=0'));
+  });
+
+  it('сортировка по колонкам - серверная: «Логин» по возрастанию, затем по убыванию; «Срок» и «Создан»', async () => {
+    const fetchFn = mockFetch(usersBackend(2, MASTER));
+    const user = userEvent.setup();
+
+    renderWithProviders(<UsersPage />);
+    await screen.findByText('user-1');
+    const header = (name: string) => screen.getByRole('columnheader', { name: new RegExp(`^${name}`) });
+
+    await user.click(header(ru.users.username));
+    await waitFor(() => expect(lastList(fetchFn)).toBe('/api/users?limit=20&offset=0&sort=username'));
+    await user.click(header(ru.users.username));
+    await waitFor(() => expect(lastList(fetchFn)).toBe('/api/users?limit=20&offset=0&sort=-username'));
+
+    await user.click(header(ru.users.expiration));
+    await waitFor(() => expect(lastList(fetchFn)).toBe('/api/users?limit=20&offset=0&sort=expiration_at'));
+    await user.click(header(ru.users.createdAt));
+    await waitFor(() => expect(lastList(fetchFn)).toBe('/api/users?limit=20&offset=0&sort=created_at'));
+    expect(header(ru.users.createdAt)).toHaveAttribute('aria-sort', 'ascending');
+  });
+
+  it('восстановление из адреса: поиск заполнен, фильтр и сортировка выбраны, страница - из ?page', async () => {
+    const fetchFn = mockFetch(usersBackend(0, MASTER));
+
+    renderWithProviders(<UsersPage />, { route: '/?q=ivan&status=disabled&sort=-created_at&page=2' });
+
+    await waitFor(() => expect(listCalls(fetchFn).length).toBeGreaterThan(0));
+    expect(listCalls(fetchFn)[0]).toBe('/api/users?limit=20&offset=20&q=ivan&status=disabled&sort=-created_at');
+    expect(screen.getByLabelText(ru.users.searchPlaceholder)).toHaveValue('ivan');
+    const selected = document.querySelector('.ant-segmented-item-selected');
+    expect(selected).toHaveTextContent(ru.users.filter.disabled);
+    expect(screen.getByRole('columnheader', { name: new RegExp(`^${ru.users.createdAt}`) })).toHaveAttribute(
+      'aria-sort',
+      'descending',
+    );
+  });
+
+  it('палитра открывает ?q=<логин> - поиск заполнен, в запросе q', async () => {
+    const fetchFn = mockFetch(usersBackend(12, MASTER));
+
+    renderWithProviders(<UsersPage />, { route: '/users?q=user-12' });
+
+    expect(await screen.findByText('user-12')).toBeInTheDocument();
+    expect(screen.getByLabelText(ru.users.searchPlaceholder)).toHaveValue('user-12');
+    expect(screen.queryByText('user-1')).not.toBeInTheDocument();
+    expect(listCalls(fetchFn)[0]).toBe('/api/users?limit=20&offset=0&q=user-12');
+  });
+
+  it('мусор в адресе (чужой status/sort) не уходит на сервер', async () => {
+    const fetchFn = mockFetch(usersBackend(1, MASTER));
+
+    renderWithProviders(<UsersPage />, { route: '/?status=gone&sort=secret&page=abc' });
+
+    await screen.findByText('user-1');
+    expect(listCalls(fetchFn)[0]).toBe('/api/users?limit=20&offset=0');
+    expect(document.querySelector('.ant-segmented-item-selected')).toHaveTextContent(ru.users.filter.all);
+  });
+});
+
+describe('UsersPage: создание в окне', () => {
+  it('старого поля «логин нового пользователя» в шапке таблицы нет, окно открывается кнопкой', async () => {
     mockFetch(usersBackend(1, MASTER));
     const user = userEvent.setup();
 
     renderWithProviders(<UsersPage />);
-    const input = screen.getByLabelText(ru.users.username);
-    await waitFor(() => expect(input).toBeEnabled());
+    await screen.findByText('user-1');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    // Единственное поле на странице - поиск.
+    expect(screen.getAllByRole('searchbox')).toHaveLength(1);
+    expect(screen.queryAllByRole('textbox')).toHaveLength(0);
 
-    expect(createButton()).toBeDisabled();
-    await user.type(input, '   ');
-    expect(createButton()).toBeDisabled();
-    await user.clear(input);
-    await user.type(input, 'new-user');
-    expect(createButton()).toBeEnabled();
+    const { dialog } = await openCreate(user);
+    expect(within(dialog).getByText(ru.users.addTitle)).toBeInTheDocument();
   });
 
-  it('создание на мастере - POST с логином без пробелов и сообщение об успехе', async () => {
+  it('пустой логин не отправляется - подсказка «Введите логин»', async () => {
+    const fetchFn = mockFetch(usersBackend(1, MASTER));
+    const user = userEvent.setup();
+
+    renderWithProviders(<UsersPage />);
+    const { dialog, input, submit } = await openCreate(user);
+    await user.type(input, '   ');
+    await submit();
+
+    expect(await within(dialog).findByText(ru.users.usernameRequired)).toBeInTheDocument();
+    expect(fetchFn.mock.calls.some(([, i]) => i?.method === 'POST')).toBe(false);
+  });
+
+  it('POST только с логином без пробелов, окно закрывается, сообщение об успехе', async () => {
     const backend = usersBackend(1, MASTER);
     const fetchFn = mockFetch((url, init) => {
       if (url === '/api/users' && init?.method === 'POST') return { status: 201, body: makeUser(99) };
@@ -182,18 +333,65 @@ describe('UsersPage', () => {
     const user = userEvent.setup();
 
     renderWithProviders(<UsersPage />);
-    const input = screen.getByLabelText(ru.users.username);
-    await waitFor(() => expect(input).toBeEnabled());
+    const { input, submit } = await openCreate(user);
     await user.type(input, '  new-user ');
-    await user.click(createButton());
+    await submit();
 
     expect(await screen.findByText(ru.users.created)).toBeInTheDocument();
     const post = fetchFn.mock.calls.find(([u, i]) => u === '/api/users' && i?.method === 'POST');
     expect(JSON.parse(String(post?.[1]?.body))).toEqual({ username: 'new-user' });
-    await waitFor(() => expect(input).toHaveValue(''));
+    // Окно закрывается (анимация ухода в jsdom не доигрывает - смотрим на её начало),
+    // форма сброшена: «Добавить» снова открывает пустую форму.
+    await waitFor(() => expect(within(document.body).getByRole('dialog')).toHaveClass('ant-zoom-leave'));
+    const again = await openCreate(user);
+    expect(again.input).toHaveValue('');
   });
 
-  it('создание: бэкенд ответил 409 «replica» - понятное сообщение «не мастер», поле не очищается', async () => {
+  it('срок пресетом «+3 мес» и лимит подключений уходят в POST', async () => {
+    const backend = usersBackend(1, MASTER);
+    const fetchFn = mockFetch((url, init) => {
+      if (url === '/api/users' && init?.method === 'POST') return { status: 201, body: makeUser(99) };
+      return backend(url, init);
+    });
+    const user = userEvent.setup();
+
+    renderWithProviders(<UsersPage />);
+    const { dialog, input, submit } = await openCreate(user);
+    await user.type(input, 'paid-1');
+    await user.click(within(dialog).getByRole('button', { name: ru.users.preset.quarter }));
+    await user.type(within(dialog).getByLabelText(ru.users.maxConns), '5');
+    await submit();
+
+    await waitFor(() => expect(fetchFn.mock.calls.some(([u, i]) => u === '/api/users' && i?.method === 'POST')).toBe(true));
+    const post = fetchFn.mock.calls.find(([u, i]) => u === '/api/users' && i?.method === 'POST');
+    expect(JSON.parse(String(post?.[1]?.body))).toEqual({
+      username: 'paid-1',
+      expiration_at: dayjs().add(3, 'month').endOf('day').toISOString(),
+      max_tcp_conns: 5,
+    });
+  });
+
+  it('пресет «Бессрочно» снимает выбранный срок - expiration_at не отправляется', async () => {
+    const backend = usersBackend(1, MASTER);
+    const fetchFn = mockFetch((url, init) => {
+      if (url === '/api/users' && init?.method === 'POST') return { status: 201, body: makeUser(99) };
+      return backend(url, init);
+    });
+    const user = userEvent.setup();
+
+    renderWithProviders(<UsersPage />);
+    const { dialog, input, submit } = await openCreate(user);
+    await user.type(input, 'free-1');
+    await user.click(within(dialog).getByRole('button', { name: ru.users.preset.year }));
+    await user.click(within(dialog).getByRole('button', { name: ru.users.preset.unlimited }));
+    await submit();
+
+    await waitFor(() => expect(fetchFn.mock.calls.some(([u, i]) => u === '/api/users' && i?.method === 'POST')).toBe(true));
+    const post = fetchFn.mock.calls.find(([u, i]) => u === '/api/users' && i?.method === 'POST');
+    expect(JSON.parse(String(post?.[1]?.body))).toEqual({ username: 'free-1' });
+  });
+
+  it('409 «replica» - понятное сообщение «не мастер», окно остаётся с введённым логином', async () => {
     const backend = usersBackend(1, MASTER);
     mockFetch((url, init) => {
       if (url === '/api/users' && init?.method === 'POST') {
@@ -204,17 +402,17 @@ describe('UsersPage', () => {
     const user = userEvent.setup();
 
     renderWithProviders(<UsersPage />);
-    const input = screen.getByLabelText(ru.users.username);
-    await waitFor(() => expect(input).toBeEnabled());
+    const { input, submit } = await openCreate(user);
     await user.type(input, 'new-user');
-    await user.click(createButton());
+    await submit();
 
     expect(await within(document.body).findByText(ru.errors.notMaster)).toBeInTheDocument();
     expect(screen.queryByText(/replica; запись/)).not.toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(input).toHaveValue('new-user');
   });
 
-  it('создание: свежий бэкенд 409 not_master с адресом мастера - сообщение со ссылкой на мастер', async () => {
+  it('свежий бэкенд 409 not_master с адресом мастера - сообщение со ссылкой на мастер', async () => {
     const masterUrl = 'https://master.example.test:8080';
     const backend = usersBackend(1, MASTER);
     mockFetch((url, init) => {
@@ -235,10 +433,9 @@ describe('UsersPage', () => {
     const user = userEvent.setup();
 
     renderWithProviders(<UsersPage />);
-    const input = screen.getByLabelText(ru.users.username);
-    await waitFor(() => expect(input).toBeEnabled());
+    const { input, submit } = await openCreate(user);
     await user.type(input, 'new-user');
-    await user.click(createButton());
+    await submit();
 
     expect(
       await within(document.body).findByText(`Эта машина - не мастер. Изменения принимает только мастер: ${masterUrl}`),
@@ -247,7 +444,7 @@ describe('UsersPage', () => {
     expect(input).toHaveValue('new-user');
   });
 
-  it('создание: дубль пользователя (409 conflict) - текст сервера, а не «не мастер»', async () => {
+  it('дубль пользователя (409 conflict) - текст сервера, а не «не мастер»', async () => {
     const backend = usersBackend(1, MASTER);
     mockFetch((url, init) => {
       if (url === '/api/users' && init?.method === 'POST') {
@@ -258,10 +455,9 @@ describe('UsersPage', () => {
     const user = userEvent.setup();
 
     renderWithProviders(<UsersPage />);
-    const input = screen.getByLabelText(ru.users.username);
-    await waitFor(() => expect(input).toBeEnabled());
+    const { input, submit } = await openCreate(user);
     await user.type(input, 'user-1');
-    await user.click(createButton());
+    await submit();
 
     expect(
       await within(document.body).findByText('пользователь с таким username уже существует'),
@@ -270,7 +466,7 @@ describe('UsersPage', () => {
     expect(input).toHaveValue('user-1');
   });
 
-  it('создание: 400 от бэкенда - текст сервера', async () => {
+  it('400 от бэкенда - текст сервера', async () => {
     const backend = usersBackend(1, MASTER);
     mockFetch((url, init) => {
       if (url === '/api/users' && init?.method === 'POST') {
@@ -281,15 +477,16 @@ describe('UsersPage', () => {
     const user = userEvent.setup();
 
     renderWithProviders(<UsersPage />);
-    const input = screen.getByLabelText(ru.users.username);
-    await waitFor(() => expect(input).toBeEnabled());
+    const { input, submit } = await openCreate(user);
     await user.type(input, 'bad$name');
-    await user.click(createButton());
+    await submit();
 
     expect(await within(document.body).findByText('логин содержит недопустимые символы')).toBeInTheDocument();
   });
+});
 
-  it('выключение пользователя - POST /disable', async () => {
+describe('UsersPage: включение и выключение', () => {
+  it('выключение - только после подтверждения, затем POST /disable', async () => {
     const backend = usersBackend(1, MASTER);
     const fetchFn = mockFetch((url, init) => {
       if (url === '/api/users/user-1/disable' && init?.method === 'POST') return { body: { ok: true } };
@@ -302,8 +499,71 @@ describe('UsersPage', () => {
     await waitFor(() => expect(sw).toBeEnabled());
     await user.click(sw);
 
+    // Клик по переключателю только спрашивает: запроса ещё нет, карточка не открылась.
+    const confirm = await screen.findByText(ru.users.disableConfirm.replace('{{name}}', 'user-1'));
+    expect(fetchFn.mock.calls.some(([u]) => u === '/api/users/user-1/disable')).toBe(false);
+    expect(screen.queryByTestId('user-drawer')).not.toBeInTheDocument();
+    const popover = confirm.closest<HTMLElement>('.ant-popover, .ant-popconfirm')!;
+    await user.click(within(popover).getByRole('button', { name: ru.users.disable }));
+
     expect(await screen.findByText(ru.common.saved)).toBeInTheDocument();
     expect(fetchFn.mock.calls.some(([u]) => u === '/api/users/user-1/disable')).toBe(true);
+  });
+
+  it('отмена подтверждения - пользователь остаётся включён, запроса нет', async () => {
+    const fetchFn = mockFetch(usersBackend(1, MASTER));
+    const user = userEvent.setup();
+
+    renderWithProviders(<UsersPage />);
+    const sw = await screen.findByRole('switch', { name: ru.users.enabled });
+    await waitFor(() => expect(sw).toBeEnabled());
+    await user.click(sw);
+    const confirm = await screen.findByText(ru.users.disableConfirm.replace('{{name}}', 'user-1'));
+    await user.click(within(confirm.closest<HTMLElement>('.ant-popover, .ant-popconfirm')!).getByRole('button', { name: ru.common.cancel }));
+
+    expect(sw).toBeChecked();
+    expect(fetchFn.mock.calls.some(([, i]) => i?.method === 'POST')).toBe(false);
+  });
+
+  it('включение - сразу, без подтверждения: POST /enable', async () => {
+    const backend = usersBackend(1, MASTER, { enabled: false });
+    const fetchFn = mockFetch((url, init) => {
+      if (url === '/api/users/user-1/enable' && init?.method === 'POST') return { body: { ok: true } };
+      return backend(url, init);
+    });
+    const user = userEvent.setup();
+
+    renderWithProviders(<UsersPage />);
+    const sw = await screen.findByRole('switch', { name: ru.users.enabled });
+    await waitFor(() => expect(sw).toBeEnabled());
+    expect(sw).not.toBeChecked();
+    await user.click(sw);
+
+    expect(await screen.findByText(ru.common.saved)).toBeInTheDocument();
+    expect(fetchFn.mock.calls.some(([u]) => u === '/api/users/user-1/enable')).toBe(true);
+    expect(screen.queryByText(ru.users.disableConfirm.replace('{{name}}', 'user-1'))).not.toBeInTheDocument();
+  });
+
+  it('в карточке выключение тоже через подтверждение', async () => {
+    const backend = usersBackend(1, MASTER);
+    const fetchFn = mockFetch((url, init) => {
+      if (url === '/api/users/user-1/disable' && init?.method === 'POST') return { body: { ok: true } };
+      if (url.startsWith('/api/v1/connections')) return { body: { data: [], paging: { total: 0, limit: 20, offset: 0 } } };
+      return backend(url, init);
+    });
+    const user = userEvent.setup();
+
+    renderWithProviders(<UsersPage />);
+    await user.click(await screen.findByText('user-1'));
+    const drawer = await screen.findByTestId('user-drawer');
+    const sw = within(drawer).getByRole('switch', { name: ru.users.enabled });
+    await waitFor(() => expect(sw).toBeEnabled());
+    await user.click(sw);
+
+    const confirm = await screen.findByText(ru.users.disableConfirm.replace('{{name}}', 'user-1'));
+    expect(fetchFn.mock.calls.some(([u]) => u === '/api/users/user-1/disable')).toBe(false);
+    await user.click(within(confirm.closest<HTMLElement>('.ant-popover, .ant-popconfirm')!).getByRole('button', { name: ru.users.disable }));
+    await waitFor(() => expect(fetchFn.mock.calls.some(([u]) => u === '/api/users/user-1/disable')).toBe(true));
   });
 });
 

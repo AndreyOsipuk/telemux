@@ -1,12 +1,15 @@
 // Экран «Серверы» (ADR 0005): список с точками входа и живыми цифрами, фильтры, форма
 // создания и правки, настройки из каталога полей, подтверждение опасных правок, удаление.
+// Точки входа - чипами, фильтры - в адресе, расхождение конфига тревожит только при
+// источнике telemux, баннер «справочное» закрывается.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useLocation } from 'react-router';
 
 import type { Server, ServerInput } from '@/api/types';
 import ru from '@/i18n/ru.json';
-import ServersPage from '@/pages/servers/ServersPage';
+import ServersPage, { differsAlarm } from '@/pages/servers/ServersPage';
 import { linkPreview, riskyChanges, toServerInput, emptyFormValues } from '@/pages/servers/serverModel';
 import { urlPath } from './fleet-fixtures';
 import { FIELDS, endpoint, server, serversBackend } from './server-fixtures';
@@ -51,6 +54,11 @@ async function openEdit(user: User, no: number) {
   const dialog = await screen.findByRole('dialog');
   await within(dialog).findByLabelText(ru.servers.name);
   return dialog;
+}
+
+// Текущий адрес страницы - проверить, что фильтры попали в URL.
+function Location() {
+  return <div data-testid="location">{useLocation().search}</div>;
 }
 
 const saveButton = (dialog: HTMLElement, name: string) => within(dialog).getByRole('button', { name });
@@ -122,10 +130,15 @@ describe('ServersPage: список', () => {
     expect(listCalls(fetchFn)[0]).toBe('/api/v1/servers?limit=20&offset=0');
 
     const eps = within(row(1)).getByTestId('endpoints-1');
-    // Включённые точки - строками «протокол, путь, порт»; выключенные - одной серой строкой.
-    const lines = Array.from(eps.querySelectorAll<HTMLElement>('[data-endpoint]'));
-    expect(lines.map((l) => l.dataset.endpoint)).toEqual(['ee', 'dd']);
-    expect(lines[0]).toHaveTextContent(/ee.*:443/);
+    // Включённые точки - чипами «протокол :порт» через «·»; путь - в подсказке;
+    // выключенные - одним серым счётчиком.
+    const chips = Array.from(eps.querySelectorAll<HTMLElement>('[data-endpoint]'));
+    expect(chips.map((l) => l.dataset.endpoint)).toEqual(['ee', 'dd']);
+    expect(chips[0]).toHaveTextContent(/^ee:443$/);
+    expect(chips[1].dataset.direct).toBe('true');
+    expect(chips[0].dataset.direct).toBeUndefined();
+    expect(eps).toHaveTextContent(/^ee:443·dd:443выключено: 1$/);
+    expect(within(eps).queryByText(ru.servers.endpoint.viaRelayShort)).not.toBeInTheDocument();
     expect(within(row(1)).getByTestId('endpoints-off-1')).toHaveTextContent('выключено: 1');
 
     const live = within(row(1)).getByTestId('live-1');
@@ -155,20 +168,51 @@ describe('ServersPage: список', () => {
     expect(within(row(1)).getByText(ru.servers.retired)).toBeInTheDocument();
   });
 
-  it('фильтры движка и состояния уходят в запрос и сбрасывают страницу', async () => {
+  it('фильтры движка и состояния уходят в запрос, в адрес и сбрасывают страницу', async () => {
     const fetchFn = mockFetch(serversBackend());
     const user = userEvent.setup();
-    renderWithProviders(<ServersPage />);
+    renderWithProviders(
+      <>
+        <ServersPage />
+        <Location />
+      </>,
+      { route: '/servers' },
+    );
     await screen.findByText('Страна 1');
 
     await pick(user, screen.getByRole('combobox', { name: ru.servers.filterEngine }), 'mtg-multi');
     await waitFor(() => expect(listCalls(fetchFn)).toContain('/api/v1/servers?engine=mtg&limit=20&offset=0'));
     await waitFor(() => expect(screen.queryByText('Страна 1')).not.toBeInTheDocument());
+    expect(screen.getByTestId('location')).toHaveTextContent('?engine=mtg');
 
     await pick(user, screen.getByRole('combobox', { name: ru.servers.filterState }), ru.servers.states.disabled);
     await waitFor(() =>
       expect(listCalls(fetchFn)).toContain('/api/v1/servers?engine=mtg&state=disabled&limit=20&offset=0'),
     );
+    expect(screen.getByTestId('location')).toHaveTextContent('?engine=mtg&state=disabled');
+  });
+
+  it('фильтры читаются из адреса; чужое значение игнорируется', async () => {
+    const fetchFn = mockFetch(serversBackend());
+    renderWithProviders(<ServersPage />, { route: '/servers?engine=mtg&state=bogus' });
+
+    await waitFor(() => expect(listCalls(fetchFn)[0]).toBe('/api/v1/servers?engine=mtg&limit=20&offset=0'));
+    expect(screen.getByRole('combobox', { name: ru.servers.filterEngine }).closest('.ant-select')).toHaveTextContent('mtg-multi');
+  });
+
+  it('баннер «справочное» закрывается и не возвращается', async () => {
+    mockFetch(serversBackend());
+    const user = userEvent.setup();
+    const { unmount } = renderWithProviders(<ServersPage />);
+    await screen.findByText('Страна 1');
+
+    await user.click(screen.getByRole('button', { name: ru.common.close }));
+    expect(screen.queryByText(ru.servers.referenceOnly)).toBeNull();
+    unmount();
+
+    renderWithProviders(<ServersPage />);
+    await screen.findByText('Страна 1');
+    expect(screen.queryByText(ru.servers.referenceOnly)).toBeNull();
   });
 });
 
@@ -251,6 +295,38 @@ describe('ServersPage: колонка «Конфиг»', () => {
     expect(status(3)).not.toHaveTextContent(ru.render.differsShort);
     expect(status(4)).toBeNull();
     expect(screen.getAllByText(ru.render.differsShort)).toHaveLength(1);
+    // Источник по умолчанию - бот: расхождение серое, не оранжевое.
+    expect(status(2)).not.toHaveClass('ant-tag-warning');
+    expect(status(2)?.dataset.alarm).toBe('false');
+  });
+
+  it('differsAlarm: тревога только при источнике telemux', () => {
+    expect(differsAlarm('telemux')).toBe(true);
+    expect(differsAlarm('bot')).toBe(false);
+    expect(differsAlarm(undefined)).toBe(false);
+  });
+
+  it('расхождение при источнике telemux - оранжевое, при боте - серое с пояснением в подсказке', async () => {
+    mockFetch(
+      serversBackend({
+        servers: [
+          server(1, { config_source: 'telemux', render: summary({ status: 'differs' }) }),
+          server(2, { config_source: 'bot', render: summary({ status: 'differs' }) }),
+        ],
+      }),
+    );
+    const user = userEvent.setup();
+    renderWithProviders(<ServersPage />);
+    await screen.findByText('Страна 1');
+
+    const tag = (no: number) => within(row(no)).getByTestId(`config-${no}`).querySelector<HTMLElement>('[data-render-status="differs"]')!;
+    expect(tag(1)).toHaveClass('ant-tag-warning');
+    expect(tag(1).dataset.alarm).toBe('true');
+    expect(tag(2)).not.toHaveClass('ant-tag-warning');
+    expect(tag(2).dataset.alarm).toBe('false');
+
+    await user.hover(tag(2));
+    expect(await screen.findByText(ru.servers.configDiffersBotHint)).toBeInTheDocument();
   });
 });
 

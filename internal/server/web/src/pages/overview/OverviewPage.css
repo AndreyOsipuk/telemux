@@ -6,3 +6,19 @@
 .overview-tile .ant-statistic-content {
   font-size: 22px;
 }
+
+/* Узкий экран: итоги одной строкой чипов, лишнее уходит в прокрутку, а не в перенос. */
+.overview-chips {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  margin-bottom: 16px;
+  white-space: nowrap;
+}
+
+.overview-chip {
+  cursor: pointer;
+  margin-inline-end: 0;
+  padding: 2px 10px;
+  font-size: 13px;
+}

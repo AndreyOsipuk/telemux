@@ -8,6 +8,7 @@ import type { BadgeProps } from 'antd';
 import { useTranslation } from 'react-i18next';
 
 import type { MachineStatus, PairStatus, RuntimeStatus } from '@/api/types';
+import type { HealthLevel } from '@/utils/health';
 import './StatusDot.css';
 
 export type DotStatus = MachineStatus | PairStatus | RuntimeStatus;
@@ -50,4 +51,26 @@ export default function StatusCell({ status }: { status: DotStatus }) {
       <span style={{ color: COLOR[status] }}>{t(`status.${status}`)}</span>
     </Space>
   );
+}
+
+// Итоговый статус машины (utils/health.ts): точка и цвет текста по уровню. off с
+// причиной (агент молчит у включённой машины) - красный, без причины - серый.
+const LEVEL_BADGE: Record<HealthLevel, BadgeProps['status']> = {
+  ok: 'success',
+  warn: 'warning',
+  error: 'error',
+  off: 'default',
+  unknown: 'default',
+};
+
+export function levelColor(level: HealthLevel, alarm = false): string | undefined {
+  if (level === 'ok') return 'var(--ant-color-success)';
+  if (level === 'warn') return 'var(--ant-color-warning)';
+  if (level === 'error' || (level === 'off' && alarm)) return 'var(--ant-color-error)';
+  return 'var(--ant-color-text-tertiary)';
+}
+
+export function LevelDot({ level, alarm = false }: { level: HealthLevel; alarm?: boolean }) {
+  if (level === 'ok') return <span className="online-dot" aria-hidden />;
+  return <Badge status={level === 'off' && alarm ? 'error' : LEVEL_BADGE[level]} />;
 }

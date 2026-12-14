@@ -67,3 +67,25 @@ body,
 .row-off > td {
   opacity: 0.45;
 }
+
+/* Узкий экран: у карточки с title и extra extra съедал всю ширину, и заголовок схлопывался
+   в многоточие. Шапка переносится - title сверху целиком, extra строкой ниже. */
+@media (max-width: 767px) {
+  .panel-shell .ant-card-head-wrapper {
+    flex-wrap: wrap;
+    row-gap: 4px;
+    padding-block: 8px;
+  }
+
+  .panel-shell .ant-card-head-title {
+    flex: 1 0 100%;
+    white-space: normal;
+    overflow: visible;
+  }
+
+  .panel-shell .ant-card-extra {
+    margin-inline-start: 0;
+    max-width: 100%;
+    white-space: normal;
+  }
+}

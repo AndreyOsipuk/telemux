@@ -1,6 +1,6 @@
 // Источник: форк 3x-ui, frontend/src/layouts/AppSidebar.tsx (GPL-3.0). Адаптировано
 // для telemux: свой набор разделов, переключатели темы и языка, выход по /api/logout;
-// убраны палитра команд, донат, спонсоры и подменю настроек.
+// убраны донат, спонсоры и подменю настроек; палитра команд - своя (CommandPalette).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ComponentType, CSSProperties } from 'react';
@@ -9,26 +9,22 @@ import { useTranslation } from 'react-i18next';
 import { Drawer, Layout, Menu } from 'antd';
 import type { MenuProps } from 'antd';
 import {
-  ApiOutlined,
-  BellOutlined,
-  ClusterOutlined,
-  CloudServerOutlined,
-  DashboardOutlined,
-  LinkOutlined,
   CloseOutlined,
-  DeploymentUnitOutlined,
   LogoutOutlined,
   MenuOutlined,
   MoonOutlined,
   PushpinFilled,
   PushpinOutlined,
+  SearchOutlined,
   SunOutlined,
-  TeamOutlined,
 } from '@ant-design/icons';
 
 import { useTheme } from '@/hooks/useTheme';
 import { useVersion } from '@/api/queries';
 import { setLanguage } from '@/i18n';
+import { paletteShortcut } from '@/hooks/useHotkeys';
+import FreshnessIndicator from '@/components/FreshnessIndicator';
+import { NAV_SECTIONS } from './navItems';
 import './AppSidebar.css';
 
 const LOGOUT_KEY = '__logout__';
@@ -85,12 +81,38 @@ function LangButton() {
   );
 }
 
+// Кнопка палитры команд: в узком рельсе - только значок.
+function SearchButton({ compact, onClick }: { compact: boolean; onClick: () => void }) {
+  const { t } = useTranslation();
+  const shortcut = paletteShortcut();
+  return (
+    <button
+      type="button"
+      className={`sidebar-search${compact ? ' is-compact' : ''}`}
+      aria-label={t('palette.open')}
+      aria-keyshortcuts="Meta+K Control+K"
+      title={`${t('palette.open')} (${shortcut})`}
+      onClick={onClick}
+    >
+      <SearchOutlined />
+      {!compact && (
+        <>
+          <span className="sidebar-search-text">{t('palette.open')}</span>
+          <kbd className="sidebar-search-kbd">{shortcut}</kbd>
+        </>
+      )}
+    </button>
+  );
+}
+
 export interface AppSidebarProps {
   onLogout: () => void;
   authEnabled: boolean;
+  // Открыть палитру команд; без обработчика кнопка поиска не показывается.
+  onOpenPalette?: () => void;
 }
 
-export default function AppSidebar({ onLogout, authEnabled }: AppSidebarProps) {
+export default function AppSidebar({ onLogout, authEnabled, onOpenPalette }: AppSidebarProps) {
   const { t } = useTranslation();
   const { isDark, toggleTheme } = useTheme();
   const navigate = useNavigate();
@@ -129,16 +151,7 @@ export default function AppSidebar({ onLogout, authEnabled }: AppSidebarProps) {
   const currentTheme: 'light' | 'dark' = isDark ? 'dark' : 'light';
 
   const navItems = useMemo<NavItem[]>(
-    () => [
-      { key: '/', icon: DashboardOutlined, title: t('menu.overview') },
-      { key: '/servers', icon: CloudServerOutlined, title: t('menu.servers') },
-      { key: '/map', icon: DeploymentUnitOutlined, title: t('menu.map') },
-      { key: '/nodes', icon: ClusterOutlined, title: t('menu.nodes') },
-      { key: '/connections', icon: LinkOutlined, title: t('menu.connections') },
-      { key: '/users', icon: TeamOutlined, title: t('menu.users') },
-      { key: '/events', icon: BellOutlined, title: t('menu.events') },
-      { key: '/api-docs', icon: ApiOutlined, title: t('menu.apiDocs') },
-    ],
+    () => NAV_SECTIONS.map((s) => ({ key: s.path, icon: s.icon, title: t(s.titleKey) })),
     [t],
   );
   const utilItems = useMemo<NavItem[]>(
@@ -196,6 +209,11 @@ export default function AppSidebar({ onLogout, authEnabled }: AppSidebarProps) {
             </div>
           )}
         </div>
+        {onOpenPalette && (
+          <div className="sider-search">
+            <SearchButton compact={railCollapsed} onClick={onOpenPalette} />
+          </div>
+        )}
         <Menu
           theme={currentTheme}
           mode="inline"
@@ -214,13 +232,14 @@ export default function AppSidebar({ onLogout, authEnabled }: AppSidebarProps) {
             onClick={onMenuClick}
           />
         )}
-        {versionLabel && (
-          <div className="sider-footer">
+        <div className="sider-footer">
+          <FreshnessIndicator compact={railCollapsed} />
+          {versionLabel && (
             <span className="sider-version" title={versionLabel}>
               {railCollapsed ? 'v' : versionLabel}
             </span>
-          </div>
-        )}
+          )}
+        </div>
       </Layout.Sider>
 
       <Drawer
@@ -247,6 +266,17 @@ export default function AppSidebar({ onLogout, authEnabled }: AppSidebarProps) {
             </button>
           </div>
         </div>
+        {onOpenPalette && (
+          <div className="drawer-search">
+            <SearchButton
+              compact={false}
+              onClick={() => {
+                setDrawerOpen(false);
+                onOpenPalette();
+              }}
+            />
+          </div>
+        )}
         <Menu
           theme={currentTheme}
           mode="inline"
@@ -271,18 +301,25 @@ export default function AppSidebar({ onLogout, authEnabled }: AppSidebarProps) {
             }}
           />
         )}
-        {versionLabel && (
-          <div className="drawer-footer">
-            <span className="sider-version">{versionLabel}</span>
-          </div>
-        )}
+        <div className="drawer-footer">
+          <FreshnessIndicator />
+          {versionLabel && <span className="sider-version">{versionLabel}</span>}
+        </div>
       </Drawer>
 
-      {!drawerOpen && (
+      {/* Мобильная шапка: кнопка меню живёт в своей полосе с фоном страницы, а не
+          висит кружком поверх заголовка раздела при прокрутке. */}
+      <div className="mobile-topbar">
         <button className="drawer-handle" type="button" aria-label={t('menu.openMenu')} onClick={() => setDrawerOpen(true)}>
           <MenuOutlined />
         </button>
-      )}
+        <span className="mobile-brand">telemux</span>
+        {onOpenPalette && (
+          <button type="button" className="mobile-search" aria-label={t('palette.open')} onClick={onOpenPalette}>
+            <SearchOutlined />
+          </button>
+        )}
+      </div>
     </div>
   );
 }

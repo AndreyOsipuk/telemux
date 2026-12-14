@@ -1,7 +1,9 @@
 // Общие ячейки машин флота: вид машины, ресурсы (желаемая и применённая ревизия),
-// локальные проверки агента. Используются на «Парах» и «Машинах».
+// локальные проверки агента. Используются на «Парах» и «Машинах». Для таблицы машин -
+// компактные варианты (ResourceSummary, CheckSummary): одна плашка-итог, полный список -
+// во всплывающем окне по наведению.
 
-import { Space, Tag, Tooltip, Typography } from 'antd';
+import { Popover, Space, Tag, Tooltip, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 
 import type { DesiredResource, MachineKind, ObservedCheck, ObservedResource } from '@/api/types';
@@ -50,6 +52,33 @@ export function resourceRows(
   });
 }
 
+// Желаемые ревизии из отчёта агента (desired_revision у observed) - когда желаемого
+// списка отдельно нет, как в таблице машин.
+export function observedDesired(observed: ObservedResource[]): DesiredResource[] {
+  return observed
+    .filter((o) => o.desired_revision !== null && o.desired_revision !== undefined)
+    .map((o) => ({ resource: o.resource, revision: o.desired_revision as number }));
+}
+
+export interface ResourceSummaryCounts {
+  applied: number;
+  behind: number;
+  failed: number;
+  // pending, compared, missing - не применено, но и не сбой.
+  waiting: number;
+}
+
+export function resourceSummary(rows: ResourceRow[]): ResourceSummaryCounts {
+  const c: ResourceSummaryCounts = { applied: 0, behind: 0, failed: 0, waiting: 0 };
+  for (const r of rows) {
+    if (r.state === 'applied') c.applied++;
+    else if (r.state === 'behind') c.behind++;
+    else if (r.state === 'failed') c.failed++;
+    else c.waiting++;
+  }
+  return c;
+}
+
 const STATE_COLOR: Record<ResourceState, string> = {
   applied: 'success',
   behind: 'processing',
@@ -93,6 +122,68 @@ export function ResourceTags({ rows }: { rows: ResourceRow[] }) {
           <ErrorText key={`err-${r.resource}`} text={`${r.resource}: ${r.error}`} />
         ))}
     </Space>
+  );
+}
+
+// Ресурсы одной плашкой: «N ✓» зелёным, если всё применено, иначе - худшее состояние
+// («1 ошибка» красным, «1 отстаёт» оранжевым, «1 ждёт» серым). Полный список с
+// ревизиями и ошибками - во всплывающем окне.
+export function ResourceSummary({ rows }: { rows: ResourceRow[] }) {
+  const { t } = useTranslation();
+  if (rows.length === 0) return <Typography.Text type="secondary">{t('fleet.noResources')}</Typography.Text>;
+  const c = resourceSummary(rows);
+  const [state, color, text] =
+    c.failed > 0
+      ? (['failed', 'error', t('fleet.resFailed', { count: c.failed })] as const)
+      : c.behind > 0
+        ? (['behind', 'warning', t('fleet.resBehind', { count: c.behind })] as const)
+        : c.waiting > 0
+          ? (['waiting', 'default', t('fleet.resWaiting', { count: c.waiting })] as const)
+          : (['applied', 'success', t('fleet.allOk', { count: c.applied })] as const);
+  return (
+    <span onClick={(e) => e.stopPropagation()}>
+      <Popover
+        title={t('fleet.resources')}
+        content={
+          <div style={{ maxWidth: 420 }} data-testid="res-popover">
+            <ResourceTags rows={rows} />
+          </div>
+        }
+      >
+        <Tag color={color} style={{ margin: 0, cursor: 'help' }} data-testid="res-summary" data-state={state}>
+          {text}
+        </Tag>
+      </Popover>
+    </span>
+  );
+}
+
+// Проверки одной плашкой: все прошли - «N ✓», иначе - красная плашка с именами
+// непрошедших. Полный список с ошибками - во всплывающем окне.
+export function CheckSummary({ checks }: { checks: ObservedCheck[] }) {
+  const { t } = useTranslation();
+  if (checks.length === 0) return <Typography.Text type="secondary">-</Typography.Text>;
+  const failed = checks.filter((c) => !c.ok);
+  return (
+    <span onClick={(e) => e.stopPropagation()}>
+      <Popover
+        title={t('fleet.checks')}
+        content={
+          <div style={{ maxWidth: 420 }} data-testid="checks-popover">
+            <CheckTags checks={checks} />
+          </div>
+        }
+      >
+        <Tag
+          color={failed.length > 0 ? 'error' : 'success'}
+          style={{ margin: 0, cursor: 'help' }}
+          data-testid="checks-summary"
+          data-failed={failed.length}
+        >
+          {failed.length > 0 ? failed.map((c) => c.name).join(', ') : t('fleet.allOk', { count: checks.length })}
+        </Tag>
+      </Popover>
+    </span>
   );
 }
 

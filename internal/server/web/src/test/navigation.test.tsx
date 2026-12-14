@@ -51,6 +51,28 @@ describe('сайдбар', () => {
   });
 });
 
+describe('сайдбар: поиск и свежесть', () => {
+  it('кнопка поиска открывает палитру; без обработчика её нет; свежесть данных видна', async () => {
+    mockFetch(() => undefined);
+    const onOpenPalette = vi.fn();
+    const { unmount } = renderWithProviders(
+      <AppSidebar onLogout={() => {}} authEnabled={false} onOpenPalette={onOpenPalette} />,
+      { route: '/' },
+    );
+    const buttons = screen.getAllByRole('button', { name: ru.palette.open });
+    // Сайдбар и мобильная шапка.
+    expect(buttons).toHaveLength(2);
+    buttons[0].click();
+    buttons[1].click();
+    expect(onOpenPalette).toHaveBeenCalledTimes(2);
+    expect(screen.getAllByRole('button', { name: ru.freshness.pause }).length).toBeGreaterThan(0);
+    unmount();
+
+    renderWithProviders(<AppSidebar onLogout={() => {}} authEnabled={false} />, { route: '/' });
+    expect(screen.queryByRole('button', { name: ru.palette.open })).not.toBeInTheDocument();
+  });
+});
+
 describe('маршруты', () => {
   const children = routes[0].children ?? [];
   it('индекс - «Обзор», есть карта и события', () => {

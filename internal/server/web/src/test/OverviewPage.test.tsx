@@ -1,13 +1,15 @@
-// Тесты «Обзора»: плитки итогов, список проблем, карточка машины по клику,
+// Тесты «Обзора»: строка-итог (всё работает / N проблем, самая давняя), плитки итогов,
+// на узком экране - проблемы выше и итоги чипами, список проблем, карточка машины по
+// клику, последние тревоги мини-таблицей, ошибки журнала без повтора подзаголовка,
 // пустой флот, ошибки 401 и 500, флот больше 500 машин, сертификаты выключены.
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import { FLEET_REFRESH_MS, qk } from '@/api/queries';
-import type { ExitProbeResult, Machine, Pair } from '@/api/types';
+import type { ExitProbeResult, Machine, MachineEvent, Pair } from '@/api/types';
 import ru from '@/i18n/ru.json';
-import OverviewPage, { fleetProblems } from '@/pages/overview/OverviewPage';
+import OverviewPage, { fleetProblems, oldestSilent } from '@/pages/overview/OverviewPage';
 import { NOW_ISO, machine, machineRuntime, overviewOf, pageOf, pairMachine, runtimeMachine, urlPath } from './fleet-fixtures';
 import { mockFetch, renderWithProviders } from './test-utils';
 
@@ -151,7 +153,42 @@ describe('fleetProblems - аварии пути', () => {
   });
 });
 
+// Ширина окна для Grid.useBreakpoint: wide - совпадают все min-width (десктоп), иначе
+// не совпадает ничего (узкий экран, как по умолчанию в setup.ts).
+function screenWidth(wide: boolean) {
+  vi.spyOn(window, 'matchMedia').mockImplementation(
+    (query: string) =>
+      ({
+        matches: wide && query.includes('min-width'),
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }) as unknown as MediaQueryList,
+  );
+}
+
+const summary = () => screen.getByTestId('overview-summary');
+
+describe('oldestSilent', () => {
+  it('самая давняя молчащая - по свежему из seen_at и runtime_seen_at; другие виды не считаются', () => {
+    const now = Date.parse('2026-12-11T12:00:00Z');
+    const ps = fleetProblems([
+      machine('ps6', { runtime_status: 'offline', seen_at: '2026-12-11T06:00:00Z', runtime_seen_at: '2026-12-11T05:00:00Z' }),
+      machine('ps2', { runtime_status: 'offline', seen_at: '2026-12-11T09:00:00Z', runtime_seen_at: '2026-12-11T10:00:00Z' }),
+      machine('ps9', { seen_at: null }),
+    ]);
+    expect(oldestSilent(ps, now)).toEqual({ code: 'ps6', sec: 6 * 3600 });
+    expect(oldestSilent(ps.filter((p) => p.kind !== 'silent'), now)).toBeNull();
+  });
+});
+
 describe('OverviewPage', () => {
+  beforeEach(() => screenWidth(true));
+
   it('аварии пути - в «Требует внимания» и в плитке проблем', async () => {
     const ms = [relay('aeza2'), runtimeMachine('ps4', { relay_code: 'aeza2', probes: [entryProbe(), tgProbe({ ok: false, error: 'DC down' })] })];
     mockFetch((url) => {
@@ -166,11 +203,14 @@ describe('OverviewPage', () => {
     expect(within(problemRow('aeza2', 'pair_down')).getByText(ru.overview.problemKind.pair_down)).toBeInTheDocument();
     expect(within(problemRow('ps4', 'path_down')).getByText('вход aeza2-ee с ps4: TLS timeout')).toBeInTheDocument();
     expect(within(problemRow('ps4', 'telegram_down')).getByText('DC down')).toBeInTheDocument();
-    expect(within(screen.getByTestId('tile-problems')).getByText(ru.overview.problemsOpen).closest('.ant-statistic')).toHaveTextContent('3');
+    // Среди них аварии - итог красный.
+    expect(summary()).toHaveTextContent('3 проблемы');
+    expect(summary()).toHaveClass('ant-alert-error');
+    expect(screen.queryByTestId('tile-problems')).not.toBeInTheDocument();
     expect(screen.queryByText(ru.overview.noProblems)).not.toBeInTheDocument();
   });
 
-  it('плитки: машины, подключения, проблемы, сертификаты', async () => {
+  it('плитки: машины, подключения, сертификаты; итог - оранжевый без аварий', async () => {
     mockFetch((url) => (url === '/api/v1/overview' ? { body: overviewOf(MACHINES) } : undefined));
 
     renderWithProviders(<OverviewPage />);
@@ -184,11 +224,18 @@ describe('OverviewPage', () => {
     expect(within(conns).getByText(ru.overview.total).closest('.ant-statistic')).toHaveTextContent('43');
     expect(within(conns).getByText(ru.overview.usersOnline).closest('.ant-statistic')).toHaveTextContent('9');
 
-    expect(within(screen.getByTestId('tile-problems')).getByText(ru.overview.problemsOpen).closest('.ant-statistic')).toHaveTextContent('2');
+    // degraded и no_agent - не аварии: итог оранжевый, плитки «Проблемы» нет.
+    expect(summary()).toHaveTextContent('2 проблемы');
+    expect(summary()).toHaveClass('ant-alert-warning');
+    expect(screen.queryByTestId('tile-problems')).not.toBeInTheDocument();
 
+    // Сертификаты: две цифры, «всего» - в шапке, а не отдельной строкой.
     const certs = screen.getByTestId('tile-certs');
     expect(within(certs).getByText('истекают за 14 дней').closest('.ant-statistic')).toHaveTextContent('1');
     expect(within(certs).getByText(ru.overview.certsMissing).closest('.ant-statistic')).toHaveTextContent('1');
+    expect(within(certs).queryByText(ru.overview.total)).not.toBeInTheDocument();
+    expect(within(certs).getByText('из 4')).toBeInTheDocument();
+    expect(certs.querySelectorAll('.ant-statistic')).toHaveLength(2);
   });
 
   it('список проблем вместо таблицы машин; клик - карточка машины', async () => {
@@ -222,6 +269,82 @@ describe('OverviewPage', () => {
 
     expect(await screen.findByText(ru.overview.noProblems)).toBeInTheDocument();
     expect(screen.getByTestId('tile-machines')).toBeInTheDocument();
+    expect(summary()).toHaveTextContent(ru.overview.allOk);
+    expect(summary()).toHaveClass('ant-alert-success');
+  });
+
+  it('итог называет самую давнюю молчащую машину', async () => {
+    const ms = [
+      machine('ps6', { runtime_status: 'offline', seen_at: new Date(Date.now() - 6 * 3600_000 - 60_000).toISOString() }),
+      machine('ps2', { runtime_status: 'offline', seen_at: new Date(Date.now() - 20 * 60_000).toISOString() }),
+    ];
+    mockFetch((url) => (url === '/api/v1/overview' ? { body: overviewOf(ms) } : undefined));
+
+    renderWithProviders(<OverviewPage />);
+
+    await screen.findByTestId('overview-summary');
+    expect(summary()).toHaveTextContent('2 проблемы');
+    expect(summary()).toHaveTextContent('самая давняя: ps6 молчит 6 ч 1 мин');
+  });
+
+  it('узкий экран: «Требует внимания» сразу после итога, плитки - строкой чипов ниже', async () => {
+    screenWidth(false);
+    mockFetch((url) => (url === '/api/v1/overview' ? { body: overviewOf(MACHINES) } : undefined));
+
+    renderWithProviders(<OverviewPage />);
+
+    const chips = await screen.findByTestId('overview-chips');
+    expect(screen.queryByTestId('tile-machines')).not.toBeInTheDocument();
+    const problems = screen.getByTestId('overview-problems');
+    // Порядок в документе: итог -> проблемы -> чипы.
+    expect(summary().compareDocumentPosition(problems) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(problems.compareDocumentPosition(chips) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(chips).getByTestId('chip-machines')).toHaveTextContent('Машины: 3 · молчат 1');
+    expect(within(chips).getByTestId('chip-connections')).toHaveTextContent('Подключения: 43 · онлайн 9');
+    expect(within(chips).getByTestId('chip-certs')).toHaveTextContent('Сертификаты: истекают 1 · не выпущены 1');
+  });
+
+  it('последние тревоги: относительное время, машина, вид, текст; не больше пяти', async () => {
+    const at = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+    const long = 'агент не отвечает: dial tcp 203.0.113.5:443: i/o timeout после трёх попыток подряд';
+    const ev: MachineEvent[] = [
+      { id: 1, at: at(300), machine: 'ps1', kind: 'up', detail: 'старое' },
+      ...[2, 3, 4, 5].map((id) => ({ id, at: at(200 - id), machine: 'ps2', kind: 'up' as const, detail: `вернулась ${id}` })),
+      { id: 6, at: at(65), machine: 'ps8', kind: 'down', detail: long },
+    ];
+    mockFetch((url) => {
+      if (url === '/api/v1/overview') return { body: overviewOf([runtimeMachine('ps8')]) };
+      if (urlPath(url) === '/api/v1/events') return { body: { data: ev, paging: { total: ev.length, limit: 500, offset: 0 } } };
+      return undefined;
+    });
+
+    renderWithProviders(<OverviewPage />);
+
+    const card = screen.getByTestId('overview-events');
+    const detail = await within(card).findByTestId('event-detail-6');
+    expect(detail).toHaveTextContent(long);
+    const row = detail.closest('tr')!;
+    expect(within(row).getByText('ps8')).toBeInTheDocument();
+    expect(within(row).getByText(ru.events.kinds.down)).toBeInTheDocument();
+    expect(within(row).getByText('1 час назад')).toBeInTheDocument();
+    // Пять последних: самое старое не показано.
+    expect(card.querySelectorAll('tbody tr[data-row-key]')).toHaveLength(5);
+    expect(within(card).queryByText('старое')).not.toBeInTheDocument();
+  });
+
+  it('ошибки журнала: подзаголовок не повторяет шапку карточки', async () => {
+    mockFetch((url) => {
+      if (url === '/api/v1/overview') return { body: overviewOf(MACHINES) };
+      if (urlPath(url) === '/api/v1/log-errors') return { body: pageOf([], url) };
+      return undefined;
+    });
+
+    renderWithProviders(<OverviewPage />);
+
+    const card = screen.getByTestId('overview-log-errors');
+    expect(await within(card).findByText(ru.logErrors.empty)).toBeInTheDocument();
+    expect(within(card).getByText(ru.overview.logErrorsHint)).toBeInTheDocument();
+    expect(within(card).queryByText(ru.logErrors.window)).not.toBeInTheDocument();
   });
 
   it('сертификаты выключены - плитка так и говорит', async () => {

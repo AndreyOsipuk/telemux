@@ -1,7 +1,9 @@
 // Подключения пользователей по последним снимкам машин (/api/v1/connections):
 // фильтры (машина, продукт, минимум подключений, поиск по пользователю - префикс),
 // серверная пагинация, активные IP раскрываются списком, автообновление раз в 15 с.
-// Используется на экране «Подключения» и во вкладке карточки машины (машина задана).
+// Используется на экране «Подключения» (urlState - фильтры в адресе страницы) и во
+// вкладках карточек машины и пользователя (фильтры - в состоянии компонента). Колонка
+// «Трафик» (его считает только mtg-multi) скрыта, если на странице его нет ни у кого.
 
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -14,6 +16,7 @@ import type { ConnFilter, Connection, Product } from '@/api/types';
 import ErrorAlert from '@/components/ErrorAlert';
 import { useDebounced } from '@/hooks/useDebounced';
 import { usePaging } from '@/hooks/usePaging';
+import { oneOf, useUrlParams } from '@/hooks/useUrlParams';
 import { secondsSince, useNow, useRelativeTime } from '@/hooks/useRelativeTime';
 import { productName, formatBytes, formatDateTime } from '@/utils/format';
 
@@ -39,16 +42,41 @@ interface ConnectionsTableProps {
   machineOptions?: string[];
   // Минимум подключений по умолчанию: 1 - только пользователи онлайн.
   defaultMinConnections?: number;
+  // Фильтры (machine, product, min, user) - в адресе страницы, а не в состоянии.
+  urlState?: boolean;
 }
 
-export default function ConnectionsTable({ fixedMachine, fixedUser, machineOptions = [], defaultMinConnections = 1 }: ConnectionsTableProps) {
+// Есть ли на странице значения трафика: его отдаёт только mtg-multi.
+export const hasTraffic = (rows: Connection[]) => rows.some((c) => c.product === 'mtg' && (c.bytes_in !== undefined || c.bytes_out !== undefined));
+
+// Фильтр в адресе или в состоянии компонента - одинаковый интерфейс [значение, задать].
+function useFilterValue(urlState: boolean, name: string, initial: string | undefined): [string | undefined, (v: string | undefined) => void] {
+  const url = useUrlParams();
+  const [local, setLocal] = useState<string | undefined>(initial);
+  if (!urlState) return [local, setLocal];
+  const v = url.get(name);
+  return [v ?? initial, (next) => url.set({ [name]: next === initial ? undefined : (next ?? '') })];
+}
+
+export default function ConnectionsTable({
+  fixedMachine,
+  fixedUser,
+  machineOptions = [],
+  defaultMinConnections = 1,
+  urlState = false,
+}: ConnectionsTableProps) {
   const { t } = useTranslation();
   const now = useNow();
   const relative = useRelativeTime();
-  const [machine, setMachine] = useState<string | undefined>(undefined);
-  const [product, setProduct] = useState<Product | undefined>(undefined);
-  const [minConns, setMinConns] = useState<number | null>(defaultMinConnections);
-  const [search, setSearch] = useState('');
+  const [machine, setMachine] = useFilterValue(urlState, 'machine', undefined);
+  const [productRaw, setProduct] = useFilterValue(urlState, 'product', undefined);
+  const product = oneOf(productRaw, PRODUCTS);
+  // Минимум: пустое поле - «any» (в адресе пустое значение означало бы «по умолчанию»).
+  const [minRaw, setMinRaw] = useFilterValue(urlState, 'min', String(defaultMinConnections));
+  const minConns = minRaw === undefined || minRaw === 'any' || Number.isNaN(Number(minRaw)) ? null : Number(minRaw);
+  const setMinConns = (v: number | null) => setMinRaw(v === null ? 'any' : String(v));
+  const [searchRaw, setSearch] = useFilterValue(urlState, 'user', undefined);
+  const search = searchRaw ?? '';
   const user = useDebounced(search.trim(), 300);
 
   const filter = useMemo<ConnFilter>(
@@ -69,6 +97,9 @@ export default function ConnectionsTable({ fixedMachine, fixedUser, machineOptio
   const conns = useConnections(filter, paging.pageSize, paging.offset);
   const total = conns.data?.paging.total;
   useEffect(() => syncTotal(total), [syncTotal, total]);
+
+  const rows = useMemo(() => conns.data?.data ?? [], [conns.data]);
+  const showTraffic = hasTraffic(rows);
 
   const columns = useMemo<ColumnsType<Connection>>(() => {
     const cols: ColumnsType<Connection> = [];
@@ -101,8 +132,11 @@ export default function ConnectionsTable({ fixedMachine, fixedUser, machineOptio
             <Typography.Text type="secondary">{t('connections.noIps')}</Typography.Text>
           ),
       },
-      {
+    );
+    if (showTraffic) {
+      cols.push({
         title: t('connections.traffic'),
+        key: 'traffic',
         width: 170,
         render: (_v, c) =>
           c.product === 'mtg' ? (
@@ -114,7 +148,9 @@ export default function ConnectionsTable({ fixedMachine, fixedUser, machineOptio
               <Typography.Text type="secondary">-</Typography.Text>
             </Tooltip>
           ),
-      },
+      });
+    }
+    cols.push(
       {
         title: t('connections.lastSeen'),
         width: 170,
@@ -130,7 +166,7 @@ export default function ConnectionsTable({ fixedMachine, fixedUser, machineOptio
       },
     );
     return cols;
-  }, [t, fixedMachine, fixedUser, relative, now]);
+  }, [t, fixedMachine, fixedUser, relative, now, showTraffic]);
 
   return (
     <>
@@ -142,7 +178,7 @@ export default function ConnectionsTable({ fixedMachine, fixedUser, machineOptio
             placeholder={t('connections.search')}
             aria-label={t('connections.search')}
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => setSearch(e.target.value || undefined)}
             style={{ width: 220 }}
           />
         )}
@@ -183,7 +219,7 @@ export default function ConnectionsTable({ fixedMachine, fixedUser, machineOptio
         rowKey={connKey}
         size="small"
         columns={columns}
-        dataSource={conns.data?.data ?? []}
+        dataSource={rows}
         loading={conns.isPending || (conns.isFetching && conns.isPlaceholderData)}
         scroll={{ x: fixedMachine ? 840 : 960 }}
         locale={{ emptyText: conns.isSuccess ? t('connections.empty') : <span /> }}

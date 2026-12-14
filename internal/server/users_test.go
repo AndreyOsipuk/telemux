@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ type fakeUsers struct {
 	mu             sync.Mutex
 	m              map[string]store.User
 	lastReconciled []store.ImportRow
+	lastFilter     store.UserListFilter
 }
 
 func newFakeUsers(n int) *fakeUsers {
@@ -112,11 +114,18 @@ func (f *fakeUsers) ReconcileUsers(_ context.Context, rows []store.ImportRow, fo
 	return res, nil
 }
 
-func (f *fakeUsers) ListUsersPage(_ context.Context, limit, offset int) ([]store.User, int, error) {
+func (f *fakeUsers) ListUsersPage(_ context.Context, flt store.UserListFilter, limit, offset int) ([]store.User, int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.lastFilter = flt
 	names := make([]string, 0, len(f.m))
 	for n := range f.m {
+		if flt.Q != "" && !strings.Contains(strings.ToLower(n), strings.ToLower(flt.Q)) {
+			continue
+		}
+		if flt.Status == store.UserStatusDisabled && f.m[n].Enabled {
+			continue
+		}
 		names = append(names, n)
 	}
 	sort.Strings(names)
@@ -203,5 +212,65 @@ func TestUsers_DeleteRenewEnable(t *testing.T) {
 	}
 	if do(s, "DELETE", "/api/users/sub_1", "", "").Code != http.StatusNotFound {
 		t.Fatal("повторный delete → 404")
+	}
+}
+
+// Фильтр списка: q/status/sort доходят до хранилища, total - с учётом фильтра.
+func TestUsers_ListFilterPassed(t *testing.T) {
+	fu := newFakeUsers(0)
+	for _, n := range []string{"free_1", "Free_2", "paid_1"} {
+		fu.CreateUser(context.Background(), n, "ee", nil, nil)
+	}
+	s := New(Deps{Store: fakeStore{}, Users: fu, Node: &fakeNode{}, SyncOpts: syncpkg.Options{Mode: syncpkg.Shadow}})
+	rec := do(s, "GET", "/api/users?q=%20free%20&status=active&sort=-expiration_at&limit=10", "", "")
+	if rec.Code != 200 {
+		t.Fatalf("list с фильтром → %d: %s", rec.Code, rec.Body.String())
+	}
+	want := store.UserListFilter{Q: "free", Status: store.UserStatusActive, Sort: "-expiration_at"}
+	if fu.lastFilter != want {
+		t.Fatalf("фильтр до хранилища: ждали %+v, получили %+v", want, fu.lastFilter)
+	}
+	var out struct {
+		Data   []store.User   `json:"data"`
+		Paging map[string]int `json:"paging"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &out)
+	if out.Paging["total"] != 2 || len(out.Data) != 2 {
+		t.Fatalf("total с учётом фильтра: ждали 2, получили total=%d len=%d", out.Paging["total"], len(out.Data))
+	}
+}
+
+// Неизвестные status/sort и слишком длинный q - 400 bad_user_filter, хранилище не зовётся.
+func TestUsers_ListFilterBad(t *testing.T) {
+	for _, qs := range []string{
+		"status=gone",
+		"sort=secret",
+		"sort=-",
+		"sort=username%3BDROP",
+		"q=" + strings.Repeat("a", 101),
+	} {
+		fu := newFakeUsers(1)
+		fu.lastFilter = store.UserListFilter{Q: "nope"}
+		s := New(Deps{Store: fakeStore{}, Users: fu, Node: &fakeNode{}, SyncOpts: syncpkg.Options{Mode: syncpkg.Shadow}})
+		rec := do(s, "GET", "/api/users?"+qs, "", "")
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: ждали 400, получили %d", qs, rec.Code)
+		}
+		var body struct{ Code, Message string }
+		json.Unmarshal(rec.Body.Bytes(), &body)
+		if body.Code != "bad_user_filter" || body.Message == "" {
+			t.Fatalf("%s: ждали code=bad_user_filter с текстом, получили %+v", qs, body)
+		}
+		if fu.lastFilter.Q != "nope" {
+			t.Fatalf("%s: при неверном фильтре хранилище не должно вызываться", qs)
+		}
+	}
+}
+
+// Хранилище само отвергло фильтр (ErrBadUserFilter) - тоже 400, не 500.
+func TestUsers_ListStoreBadFilter400(t *testing.T) {
+	s := errUsersServer(fmt.Errorf("обёртка: %w", store.ErrBadUserFilter))
+	if rec := do(s, "GET", "/api/users", "", ""); rec.Code != http.StatusBadRequest {
+		t.Fatalf("ErrBadUserFilter из хранилища → ждали 400, получили %d", rec.Code)
 	}
 }

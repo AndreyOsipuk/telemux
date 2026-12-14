@@ -156,8 +156,8 @@ describe('ConnectionsPage: настройка сервера устарела (l
     };
     const ps8 = await row('ps8');
     expect(await within(ps8).findByText('9 подкл. · 9 онлайн')).toBeInTheDocument();
-    // Прочерк у ps8 остаётся только в колонке telemt (его там нет), у ps7 - в обеих.
-    expect(within(ps8).getAllByTestId('idle-count')).toHaveLength(1);
-    expect(await within(await row('ps7')).findAllByTestId('idle-count')).toHaveLength(2);
+    // В колонке «Продукт» только mtg машины: у ps8 цифры без прочерка, у ps7 ноль - прочерк.
+    expect(within(ps8).queryByTestId('idle-count')).toBeNull();
+    expect(await within(await row('ps7')).findAllByTestId('idle-count')).toHaveLength(1);
   });
 });

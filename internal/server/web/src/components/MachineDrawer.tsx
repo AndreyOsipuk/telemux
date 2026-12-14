@@ -21,10 +21,13 @@ import LogErrorsTable from '@/components/LogErrorsTable';
 import { MachineDeleteButton, MachineEnabledSwitch } from '@/components/MachineActions';
 import { ProbesTab } from '@/components/ExitProbes';
 import { CheckTab, MetricsTab } from '@/components/MachineOps';
-import { PctText, RuntimeStatusCell } from '@/components/MachineCells';
+import { HealthView, PctText } from '@/components/MachineCells';
 import TargetHistory from '@/components/TargetHistory';
 import { secondsSince, useDuration, useNow, useRelativeTime } from '@/hooks/useRelativeTime';
 import { formatDateTime } from '@/utils/format';
+import { reasonText, useMachineHealth } from '@/utils/health';
+import type { MachineHealth } from '@/utils/health';
+import { PROBLEM_COLOR, PROBLEM_TAB } from '@/utils/problems';
 
 export type MachineTab = 'state' | 'metrics' | 'check' | 'resources' | 'connections' | 'logErrors' | 'history' | 'certs' | 'probes';
 
@@ -149,6 +152,77 @@ function ResourcesTab({ m }: { m: Machine }) {
   );
 }
 
+// Причины итогового статуса под шапкой: клик по причине - вкладка, где её видно.
+function HealthReasons({ h, onTab }: { h: MachineHealth; onTab: (tab: MachineTab) => void }) {
+  const { t } = useTranslation();
+  if (h.reasons.length === 0) return null;
+  return (
+    <Alert
+      type={h.level === 'warn' ? 'warning' : 'error'}
+      showIcon
+      style={{ marginBottom: 12 }}
+      data-testid="machine-health-reasons"
+      title={
+        <Space size={6} wrap>
+          <span>{t('health.reasonsTitle')}</span>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            {t('health.reasonsHint')}
+          </Typography.Text>
+        </Space>
+      }
+      description={
+        <Space size={[4, 4]} wrap>
+          {h.reasons.map((p, i) => (
+            <Tag
+              key={`${p.kind}-${p.key ?? p.resource ?? i}`}
+              color={PROBLEM_COLOR[p.kind]}
+              className="health-reason"
+              style={{ cursor: 'pointer', whiteSpace: 'normal' }}
+              onClick={() => onTab(PROBLEM_TAB[p.kind])}
+              data-testid={`health-reason-${p.kind}`}
+            >
+              {reasonText(p, t)}
+            </Tag>
+          ))}
+        </Space>
+      }
+    />
+  );
+}
+
+// Итоговый статус в шапке - отдельный компонент, чтобы хук звался только при открытой машине.
+function HeaderHealth({ m }: { m: Machine }) {
+  return <HealthView h={useMachineHealth(m)} compact />;
+}
+
+function DrawerBody({ m, tab, setTab }: { m: Machine; tab: MachineTab; setTab: (t: MachineTab) => void }) {
+  const { t } = useTranslation();
+  const h = useMachineHealth(m);
+  // Вкладка «Пробы» есть только у выхода; причина с неё у другой машины - на «Состояние».
+  const go = (k: MachineTab) => setTab(k === 'probes' && m.kind !== 'exit' ? 'state' : k);
+  return (
+    <>
+      <HealthReasons h={h} onTab={go} />
+      <Tabs
+        activeKey={tab}
+        onChange={(k) => setTab(k as MachineTab)}
+        items={[
+          { key: 'state', label: t('drawer.tabs.state'), children: <StateTab code={m.code} /> },
+          { key: 'metrics', label: t('drawer.tabs.metrics'), children: <MetricsTab code={m.code} /> },
+          { key: 'check', label: t('drawer.tabs.check'), children: <CheckTab code={m.code} /> },
+          // Пробы выполняет только выход; у старого агента поля probes нет - вкладка с пояснением.
+          ...(m.kind === 'exit' ? [{ key: 'probes', label: t('drawer.tabs.probes'), children: <ProbesTab m={m} /> }] : []),
+          { key: 'resources', label: t('drawer.tabs.resources'), children: <ResourcesTab m={m} /> },
+          { key: 'connections', label: t('drawer.tabs.connections'), children: <ConnectionsTable fixedMachine={m.code} defaultMinConnections={0} /> },
+          { key: 'logErrors', label: t('drawer.tabs.logErrors'), children: <LogErrorsTable machine={m.code} /> },
+          { key: 'history', label: t('drawer.tabs.history'), children: <TargetHistory code={m.code} /> },
+          { key: 'certs', label: t('drawer.tabs.certs'), children: <CertsTable machine={m.code} /> },
+        ]}
+      />
+    </>
+  );
+}
+
 interface MachineDrawerProps {
   machine: Machine | null;
   onClose: () => void;
@@ -175,38 +249,22 @@ export default function MachineDrawer({ machine, onClose, initialTab = 'state' }
           </Space>
         ) : undefined
       }
-      size="large"
+      // size="large" в antd 6 - 736px: таблицам проб и графикам мало.
+      size="min(880px, 100vw)"
       destroyOnHidden
       title={
         m ? (
           <Space size={8} wrap>
             <KindTag kind={m.kind} />
             <span className="mono">{t('drawer.title', { code: m.code })}</span>
-            <RuntimeStatusCell m={m} />
+            <HeaderHealth m={m} />
             {!m.enabled && <Tag>{t('nodes.disabled')}</Tag>}
           </Space>
         ) : undefined
       }
       data-testid="machine-drawer"
     >
-      {m && (
-        <Tabs
-          activeKey={tab}
-          onChange={(k) => setTab(k as MachineTab)}
-          items={[
-            { key: 'state', label: t('drawer.tabs.state'), children: <StateTab code={m.code} /> },
-            { key: 'metrics', label: t('drawer.tabs.metrics'), children: <MetricsTab code={m.code} /> },
-            { key: 'check', label: t('drawer.tabs.check'), children: <CheckTab code={m.code} /> },
-            // Пробы выполняет только выход; у старого агента поля probes нет - вкладка с пояснением.
-            ...(m.kind === 'exit' ? [{ key: 'probes', label: t('drawer.tabs.probes'), children: <ProbesTab m={m} /> }] : []),
-            { key: 'resources', label: t('drawer.tabs.resources'), children: <ResourcesTab m={m} /> },
-            { key: 'connections', label: t('drawer.tabs.connections'), children: <ConnectionsTable fixedMachine={m.code} defaultMinConnections={0} /> },
-            { key: 'logErrors', label: t('drawer.tabs.logErrors'), children: <LogErrorsTable machine={m.code} /> },
-            { key: 'history', label: t('drawer.tabs.history'), children: <TargetHistory code={m.code} /> },
-            { key: 'certs', label: t('drawer.tabs.certs'), children: <CertsTable machine={m.code} /> },
-          ]}
-        />
-      )}
+      {m && <DrawerBody m={m} tab={tab} setTab={setTab} />}
     </Drawer>
   );
 }

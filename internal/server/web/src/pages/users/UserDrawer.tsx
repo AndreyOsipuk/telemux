@@ -1,10 +1,11 @@
 // Карточка пользователя (как клиент в 3x-ui): статус, срок с быстрым продлением или
-// произвольной датой, включение, лимит подключений и его подключения по машинам сейчас.
+// произвольной датой, включение (выключение - с подтверждением), лимит подключений и
+// его подключения по машинам сейчас.
 // Срок меняется ручкой /api/users/{name}/renew (null - бессрочно); только на мастере.
 
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { App, Button, DatePicker, Descriptions, Drawer, Space, Switch, Tag, Tooltip, Typography } from 'antd';
+import { App, Button, DatePicker, Descriptions, Drawer, Space, Tag, Tooltip, Typography } from 'antd';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import type { Dayjs } from 'dayjs';
@@ -15,6 +16,7 @@ import { qk, useIsMaster } from '@/api/queries';
 import type { User, UserConnections } from '@/api/types';
 import ConnectionsTable from '@/components/ConnectionsTable';
 import { formatDate, formatDateTime } from '@/utils/format';
+import UserEnabledSwitch from './UserEnabledSwitch';
 
 // Новый срок при продлении: от текущего срока, а если он прошёл - от сейчас.
 export function renewedExpiration(current: string | null, days: number, now = new Date()): string {
@@ -59,11 +61,6 @@ export default function UserDrawer({ user, conns, onClose }: { user: User | null
     },
     onError,
   });
-  const toggle = useMutation({
-    mutationFn: ({ name, on }: { name: string; on: boolean }) => api.setUserEnabled(name, on),
-    onSuccess: () => done(t('common.saved')),
-    onError,
-  });
   const u = user;
   const writeHint = isMaster ? undefined : t('role.writeOnMaster');
 
@@ -93,18 +90,7 @@ export default function UserDrawer({ user, conns, onClose }: { user: User | null
               {
                 key: 'enabled',
                 label: t('users.enabled'),
-                children: (
-                  <Tooltip title={writeHint}>
-                    <Switch
-                      size="small"
-                      checked={u.enabled}
-                      disabled={!isMaster}
-                      loading={toggle.isPending}
-                      aria-label={t('users.enabled')}
-                      onChange={(on) => toggle.mutate({ name: u.username, on })}
-                    />
-                  </Tooltip>
-                ),
+                children: <UserEnabledSwitch u={u} />,
               },
               {
                 key: 'exp',
