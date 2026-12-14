@@ -23,6 +23,7 @@ const (
 	maxRuntimeKeyLen    = 128
 	maxRuntimeIPLen     = 64
 	maxRuntimeTextLen   = 1024 // версия, ошибка, домен
+	maxRuntimeSources   = 32   // процессов прокси на машине
 
 	// RuntimeEveryDefault - период runtime-отчёта агента по умолчанию.
 	RuntimeEveryDefault = 60 * time.Second
@@ -129,6 +130,56 @@ func validRuntimeUsers(product string, users []store.RuntimeUser) error {
 	return nil
 }
 
+func validSourceName(name string) bool {
+	return name != "" && len(name) <= maxRuntimeKeyLen && !strings.ContainsRune(name, 0)
+}
+
+// validRuntimeSources - процессы прокси машины: имена без повторов, счётчики не меньше 0.
+func validRuntimeSources(product string, sources []store.RuntimeSource) error {
+	if len(sources) > maxRuntimeSources {
+		return fmt.Errorf("%s: не больше %d процессов", product, maxRuntimeSources)
+	}
+	seen := make(map[string]bool, len(sources))
+	for _, src := range sources {
+		if !validSourceName(src.Name) || seen[src.Name] {
+			return fmt.Errorf("%s: процессу нужно имя до %d символов без повторов", product, maxRuntimeKeyLen)
+		}
+		seen[src.Name] = true
+		if src.Connections < 0 || src.Users < 0 {
+			return fmt.Errorf("%s: у процесса %q отрицательные счётчики", product, src.Name)
+		}
+		if err := validText(product, src.Error); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validExtraTraffic - счётчики дополнительных процессов: каждому нужны имя и поколение,
+// иначе перезапуск процесса не отличить от роста.
+func validExtraTraffic(rep store.RuntimeReport) error {
+	if len(rep.ExtraTraffic) > maxRuntimeSources {
+		return fmt.Errorf("extra_traffic: не больше %d процессов", maxRuntimeSources)
+	}
+	seen := make(map[string]bool, len(rep.ExtraTraffic))
+	for _, x := range rep.ExtraTraffic {
+		if !validSourceName(x.Source) || seen[x.Source] {
+			return fmt.Errorf("extra_traffic: процессу нужно имя до %d символов без повторов", maxRuntimeKeyLen)
+		}
+		seen[x.Source] = true
+		if x.Generation == "" {
+			return fmt.Errorf("extra_traffic: у %q нет generation", x.Source)
+		}
+		if err := validateTrafficSample(rep.ObservedAt, x.Generation, x.Users); err != nil {
+			return fmt.Errorf("extra_traffic %q: %w", x.Source, err)
+		}
+		if err := validRuntimeUsers("extra_traffic", x.Users); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func validText(name string, vals ...string) error {
 	for _, v := range vals {
 		if len(v) > maxRuntimeTextLen {
@@ -201,6 +252,9 @@ func validateRuntime(rep store.RuntimeReport, now time.Time) error {
 		if err := validRuntimeUsers(store.ProductTelemt, t.Users); err != nil {
 			return err
 		}
+		if err := validRuntimeSources(store.ProductTelemt, t.Sources); err != nil {
+			return err
+		}
 	}
 	for _, source := range []struct {
 		product string
@@ -222,6 +276,12 @@ func validateRuntime(rep store.RuntimeReport, now time.Time) error {
 		if err := validRuntimeUsers(source.product, m.Users); err != nil {
 			return err
 		}
+		if err := validRuntimeSources(source.product, m.Sources); err != nil {
+			return err
+		}
+	}
+	if err := validExtraTraffic(rep); err != nil {
+		return err
 	}
 	if err := validBridge(rep.Bridge, now); err != nil {
 		return err

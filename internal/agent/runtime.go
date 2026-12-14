@@ -258,6 +258,7 @@ func (c *RuntimeCollector) Collect(ctx context.Context, every time.Duration) sto
 	if c.MtgSecondaryStatsURL != "" {
 		rep.MtgSecondary = c.collectMtg(ctx, c.MtgSecondaryStatsURL)
 	}
+	c.collectExtra(ctx, &rep)
 	if c.BridgeURL != "" {
 		rep.Bridge = c.collectBridge(ctx)
 	}
@@ -352,23 +353,51 @@ type telemtActiveIPs struct {
 
 func isServiceUser(key string) bool { return key == "placeholder" }
 
+// telemtConnections - подключения и адреса пользователей одного telemt. configured
+// заполнен и тогда, когда не ответил только второй запрос (адреса).
+func (c *RuntimeCollector) telemtConnections(ctx context.Context) (total int64, byKey map[string]*store.RuntimeUser, configured []telemtAPIUser, err error) {
+	byKey = map[string]*store.RuntimeUser{}
+	if err := c.telemtData(ctx, "/v1/users", &configured); err != nil {
+		return 0, byKey, nil, err
+	}
+	for _, u := range configured {
+		if isServiceUser(u.Username) {
+			continue
+		}
+		total += u.CurrentConnections
+		if u.CurrentConnections > 0 {
+			byKey[u.Username] = &store.RuntimeUser{Key: u.Username, Connections: u.CurrentConnections}
+		}
+	}
+	var ips []telemtActiveIPs
+	if err := c.telemtData(ctx, "/v1/stats/users/active-ips", &ips); err != nil {
+		return total, byKey, configured, err
+	}
+	for _, a := range ips {
+		if isServiceUser(a.Username) || len(a.ActiveIPs) == 0 {
+			continue
+		}
+		u := byKey[a.Username]
+		if u == nil {
+			u = &store.RuntimeUser{Key: a.Username}
+			byKey[a.Username] = u
+		}
+		u.ActiveIPs = capIPs(a.ActiveIPs)
+	}
+	return total, byKey, configured, nil
+}
+
 func (c *RuntimeCollector) collectTelemt(ctx context.Context) *store.RuntimeTelemt {
 	t := &store.RuntimeTelemt{Version: c.binVersion(ctx, c.TelemtBin), APIOK: true}
 	var errs []string
 
 	initialGeneration, trafficErr := c.telemtGeneration(ctx)
-	var users, configured []telemtAPIUser
-	var ips []telemtActiveIPs
-	if err := c.telemtData(ctx, "/v1/users", &users); err != nil {
+	total, byKey, configured, err := c.telemtConnections(ctx)
+	if err != nil {
 		t.APIOK = false
 		errs = append(errs, err.Error())
-	} else {
-		configured = users
-		if err := c.telemtData(ctx, "/v1/stats/users/active-ips", &ips); err != nil {
-			t.APIOK = false
-			errs = append(errs, err.Error())
-		}
 	}
+	t.ConnectionsTotal = total
 
 	// Сроки и лимиты - из users.toml (то, что telemt действительно читает).
 	var expires map[string]*time.Time
@@ -392,13 +421,11 @@ func (c *RuntimeCollector) collectTelemt(ctx context.Context) *store.RuntimeTele
 	t.MaxTCPConnsMedian = median(conns)
 
 	now := c.Now()
-	byKey := map[string]*store.RuntimeUser{}
-	for _, u := range users {
+	for _, u := range configured {
 		if isServiceUser(u.Username) {
 			continue
 		}
 		t.UsersConfigured++
-		t.ConnectionsTotal += u.CurrentConnections
 		exp := parseTimePtr(u.ExpirationRFC3339)
 		if expires != nil {
 			exp = expires[u.Username]
@@ -406,20 +433,6 @@ func (c *RuntimeCollector) collectTelemt(ctx context.Context) *store.RuntimeTele
 		if exp == nil || exp.After(now) {
 			t.UsersEffective++
 		}
-		if u.CurrentConnections > 0 {
-			byKey[u.Username] = &store.RuntimeUser{Key: u.Username, Connections: u.CurrentConnections}
-		}
-	}
-	for _, a := range ips {
-		if isServiceUser(a.Username) || len(a.ActiveIPs) == 0 {
-			continue
-		}
-		u := byKey[a.Username]
-		if u == nil {
-			u = &store.RuntimeUser{Key: a.Username}
-			byKey[a.Username] = u
-		}
-		u.ActiveIPs = capIPs(a.ActiveIPs)
 	}
 	if trafficErr == nil {
 		t.TrafficGeneration, trafficErr = c.collectTelemtTraffic(ctx, initialGeneration, configured, byKey)
@@ -580,12 +593,12 @@ func (c *RuntimeCollector) binVersion(ctx context.Context, bin string) string {
 
 var (
 	// Строки, которые считает /logs бота, и их вид - те же правила.
-	journalMatchRe = regexp.MustCompile(`(?i)limit exceeded|handshake.*(fail|closed|error)|auth.*(fail|denied)|timed? ?out`)
-	limitRe        = regexp.MustCompile(`(?i)limit exceeded`)
+	journalMatchRe = regexp.MustCompile(`(?i)limit exceeded|exceeded connection limit|handshake.*(fail|closed|error)|auth.*(fail|denied)|timed? ?out`)
+	limitRe        = regexp.MustCompile(`(?i)limit exceeded|exceeded connection limit`)
 	handshakeRe    = regexp.MustCompile(`(?i)handshake`)
 	authRe         = regexp.MustCompile(`(?i)auth`)
 	timeoutRe      = regexp.MustCompile(`(?i)timed? ?out`)
-	userKeyRe      = regexp.MustCompile(`user="?([A-Za-z0-9_.\-]+)`)
+	userKeyRe      = regexp.MustCompile(`(?:user="?|error="?User )([A-Za-z0-9_.\-]+)`)
 )
 
 // ClassifyLogLine - вид ошибки и ключ пользователя (user=<key>, пусто - нет);

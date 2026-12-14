@@ -96,6 +96,20 @@ describe('ConnectionsPage', () => {
     expect(within(summary).getByText(ru.connections.stale)).toBeInTheDocument();
   });
 
+  it('сводка: часть процессов машины не ответила - число помечено неполным', async () => {
+    const sources = [
+      { name: 'telemt', web: false, api_ok: true, connections: 340, users_online: 118 },
+      { name: 'mtproxy-web', web: true, api_ok: false, error: 'connection refused', connections: 0, users_online: 0 },
+    ];
+    mockFetch(backend(CONNS, [{ ...SUMMARY[0], sources }, { ...SUMMARY[0], machine: 'ps5', sources: [sources[0]] }]));
+
+    renderWithProviders(<ConnectionsPage />);
+
+    const summary = screen.getByTestId('connections-summary');
+    expect(await within(summary).findAllByText('340 подкл. · 118 онлайн')).toHaveLength(2);
+    expect(within(summary).getAllByText(ru.connections.partial)).toHaveLength(1);
+  });
+
   it('groupSummary: строки машины склеиваются, свежесть - самая старая', () => {
     const old = '2026-01-01T00:00:00Z';
     const g = groupSummary([SUMMARY[0], { ...SUMMARY[1], seen_at: old }, { ...SUMMARY[0], machine: 'ps5' }]);

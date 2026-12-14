@@ -46,12 +46,18 @@ export function groupSummary(rows: ConnectionSummary[]): MachineSummary[] {
 function ProductCell({ s }: { s?: ConnectionSummary }) {
   const { t } = useTranslation();
   if (!s) return <Typography.Text type="secondary">-</Typography.Text>;
+  const silent = (s.sources ?? []).filter((p) => !p.api_ok).map((p) => p.name);
   return (
     <Space size={6} wrap>
       <span className="mono">{t('connections.cell', { conns: s.connections_total, users: s.users_online })}</span>
       {!s.api_ok && (
         <Tooltip title={s.error}>
           <Tag color="error">{t('drawer.apiDown')}</Tag>
+        </Tooltip>
+      )}
+      {s.api_ok && silent.length > 0 && (
+        <Tooltip title={t('connections.partialHint', { names: silent.join(', ') })}>
+          <Tag color="warning">{t('connections.partial')}</Tag>
         </Tooltip>
       )}
     </Space>

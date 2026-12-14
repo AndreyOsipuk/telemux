@@ -1591,6 +1591,27 @@ components:
         bytes_in: { type: integer, minimum: 0, description: Только mtg }
         bytes_out: { type: integer, minimum: 0, description: Только mtg }
         last_seen: { type: string, format: date-time, nullable: true, description: Только mtg }
+    RuntimeSource:
+      type: object
+      required: [name, web, api_ok, connections, users_online]
+      properties:
+        name: { type: string, maxLength: 128, description: "Юнит systemd без .service: telemt, mtproxy-web, mtproxy-web-alias@ps5-web" }
+        web: { type: boolean, description: "Процесс принимает WEB (вместе с ним может принимать и MTProto)" }
+        api_ok: { type: boolean, description: "Процесс ответил; false - его подключений в сумме нет" }
+        error: { type: string, maxLength: 1024 }
+        connections: { type: integer, minimum: 0 }
+        users_online: { type: integer, minimum: 0, description: Пользователей с подключениями в этом процессе }
+    RuntimeTraffic:
+      type: object
+      required: [source, generation, users]
+      description: "Счётчики трафика free_<id> дополнительного процесса; нужен observed_at"
+      properties:
+        source: { type: string, maxLength: 128 }
+        generation: { type: string, maxLength: 128, description: "Запуск процесса - сменился, счётчики начались заново" }
+        users:
+          type: array
+          maxItems: 5000
+          items: { $ref: '#/components/schemas/RuntimeUser' }
     RuntimeTelemt:
       type: object
       required: [version, api_ok, error, users_configured, users_effective, connections_total]
@@ -1611,6 +1632,11 @@ components:
           description: Только в отчёте агента; в ответах мастера не отдаётся
           maxItems: 5000
           items: { $ref: '#/components/schemas/RuntimeUser' }
+        sources:
+          type: array
+          maxItems: 32
+          description: Процессы, из которых сложены подключения; нет поля - старый агент, он читал только основной процесс
+          items: { $ref: '#/components/schemas/RuntimeSource' }
     RuntimeMtg:
       type: object
       required: [version, api_ok, error, connections_total]
@@ -1624,6 +1650,11 @@ components:
           description: Только в отчёте агента; в ответах мастера не отдаётся
           maxItems: 5000
           items: { $ref: '#/components/schemas/RuntimeUser' }
+        sources:
+          type: array
+          maxItems: 32
+          description: Процессы, из которых сложены подключения; нет поля - старый агент, он читал только основной процесс
+          items: { $ref: '#/components/schemas/RuntimeSource' }
     LogErrorKind:
       type: string
       enum: [limit, handshake, auth, timeout, other]
@@ -1678,6 +1709,10 @@ components:
           allOf: [{ $ref: '#/components/schemas/RuntimeMtg' }]
           nullable: true
           description: null - на машине нет mtg
+        extra_traffic:
+          type: array
+          maxItems: 32
+          items: { $ref: '#/components/schemas/RuntimeTraffic' }
         log_errors:
           type: object
           nullable: true
@@ -1744,6 +1779,11 @@ components:
         stale: { type: boolean }
         api_ok: { type: boolean, description: "API продукта ответил в последнем снимке; false - причина в error" }
         error: { type: string, description: "Ошибка продукта из последнего снимка; нет поля - ошибок не было" }
+        sources:
+          type: array
+          maxItems: 32
+          description: Процессы, из которых сложены подключения; нет поля - старый агент, он читал только основной процесс
+          items: { $ref: '#/components/schemas/RuntimeSource' }
     UserConnections:
       type: object
       required: [key, connections, machines, online, seen_at]
