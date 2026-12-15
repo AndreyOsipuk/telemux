@@ -25,7 +25,9 @@ type fakeMaster struct {
 	reports  []store.ObservedReport
 	runtime  []store.RuntimeReport
 	desired  int
+	probes   int
 	lastAuth string
+	lastURI  string
 }
 
 func (m *fakeMaster) server(t *testing.T) *httptest.Server {
@@ -38,6 +40,7 @@ func (m *fakeMaster) server(t *testing.T) *httptest.Server {
 			return
 		}
 		m.lastAuth = r.Header.Get("Authorization")
+		m.lastURI = r.URL.RequestURI()
 		if m.lastAuth != "Bearer "+m.token {
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"code":"unauthorized","message":"x"}`))
@@ -58,6 +61,10 @@ func (m *fakeMaster) server(t *testing.T) *httptest.Server {
 			_ = json.NewDecoder(r.Body).Decode(&rep)
 			m.reports = append(m.reports, rep)
 			w.WriteHeader(http.StatusNoContent)
+		case "/v1/probes":
+			m.probes++
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			_, _ = w.Write([]byte(`{"target":"pr2","kind":"relay","probes":[]}`))
 		case "/v1/runtime":
 			var rep store.RuntimeReport
 			_ = json.NewDecoder(r.Body).Decode(&rep)
@@ -331,5 +338,60 @@ func TestBridge_AllNotMasterPassesConflict(t *testing.T) {
 	rec := post(b, "relay-tok", report)
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "not_master") || hits != 2 {
 		t.Fatalf("ждали 409 not_master после обхода обоих адресов, получили %d (%d запросов): %s", rec.Code, hits, rec.Body.String())
+	}
+}
+
+func getProbes(b *Bridge, token, query string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/v1/probes?"+query, nil)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	b.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+// Агент релея спрашивает пробы через мост: без пересылки мост отвечал 404, и агент
+// считал мастер старым и выключал пробы на 30 минут (журнал pr1 и pr2, 15.12.2026).
+func TestBridge_ProbesPassThrough(t *testing.T) {
+	m := &fakeMaster{rev: 3, token: "relay-tok"}
+	b := newBridge(t, m.server(t).URL)
+	rec := getProbes(b, "relay-tok", "target=pr2&extra=1")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "json") {
+		t.Fatalf("ждали 200 JSON, получили %d %q: %s", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
+	}
+	var body struct {
+		Target string `json:"target"`
+		Kind   string `json:"kind"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Target != "pr2" || body.Kind != "relay" {
+		t.Fatalf("не тот ответ мастера: %+v, %v", body, err)
+	}
+	m.mu.Lock()
+	auth, uri := m.lastAuth, m.lastURI
+	m.mu.Unlock()
+	if auth != "Bearer relay-tok" || uri != "/v1/probes?target=pr2" {
+		t.Fatalf("мастеру ушло %q %q: нужен токен релея и только target", auth, uri)
+	}
+}
+
+func TestBridge_ProbesRejectsBadRequests(t *testing.T) {
+	m := &fakeMaster{rev: 3, token: "relay-tok"}
+	b := newBridge(t, m.server(t).URL)
+	if rec := getProbes(b, "", "target=pr2"); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("без токена: ждали 401, получили %d", rec.Code)
+	}
+	if rec := getProbes(b, "relay-tok", "target=../x"); rec.Code != http.StatusNotFound {
+		t.Fatalf("плохой target: ждали 404, получили %d", rec.Code)
+	}
+	m.mu.Lock()
+	n := m.probes
+	m.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("плохие запросы не должны доходить до мастера, дошло %d", n)
+	}
+	m.setDown(true)
+	if rec := getProbes(b, "relay-tok", "target=pr2"); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("мастер недоступен: ждали 503, получили %d", rec.Code)
 	}
 }
