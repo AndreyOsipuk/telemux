@@ -28,6 +28,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"sort"
@@ -176,6 +177,7 @@ func (b *Bridge) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/desired", b.handleDesired)
 	mux.HandleFunc("POST /v1/observed", b.handleObserved)
 	mux.HandleFunc("POST /v1/runtime", b.handleRuntime)
+	mux.HandleFunc("GET /v1/probes", b.handleProbes)
 	// Установка агента релея: скрипт, бинарь и обмен токена. Токена агента у
 	// релея ещё нет - запрос авторизует одноразовый токен в пути, его проверяет мастер.
 	mux.HandleFunc("GET /v1/join/{token}", b.handleJoin(http.MethodGet, ""))
@@ -619,6 +621,33 @@ func (b *Bridge) handleRuntime(w http.ResponseWriter, r *http.Request) {
 	}
 	up, lastErr := b.forwardErr(r.Context(), http.MethodPost, "/v1/runtime", token, body)
 	b.touchReply(token, up, lastErr)
+	if up == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "мастер недоступен")
+		return
+	}
+	if ct := up.header.Get("Content-Type"); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	w.WriteHeader(up.status)
+	_, _ = w.Write(up.body)
+}
+
+// handleProbes пересылает мастеру запрос списка проб агента (GET /v1/probes).
+// Без него агент релея получал 404 и считал мастер старым: пробы выключались на 30
+// минут. Кэша нет: список дешёвый, а при недоступном мастере агент берёт свой прошлый.
+// Мастеру уходит только target - что машине проверять, решает он по токену.
+func (b *Bridge) handleProbes(w http.ResponseWriter, r *http.Request) {
+	token := bearer(r)
+	if token == "" {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "нужен токен агента")
+		return
+	}
+	target := r.URL.Query().Get("target")
+	if !stackTargetRe.MatchString(target) {
+		writeError(w, http.StatusNotFound, "not_found", "не найдено")
+		return
+	}
+	up, _ := b.forwardErr(r.Context(), http.MethodGet, "/v1/probes?"+url.Values{"target": {target}}.Encode(), token, nil)
 	if up == nil {
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "мастер недоступен")
 		return
